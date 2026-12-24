@@ -21,7 +21,7 @@ API_KEY = (os.environ.get("API_KEY") or DEFAULT_API_KEY).strip()
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is required.")
 
-BASE_URL = "https://numberpanel.tech/api/otp?count=200"           # প্যানেল ডোমেন
+BASE_URL = "https://numberpanel.tech/api/otp?count=200"           # Panel domain
 
 # Persistent data directory (set DATA_DIR=/data when using a Railway volume)
 DATA_DIR = os.environ.get("DATA_DIR", ".").strip() or "."
@@ -271,9 +271,26 @@ BANNED_MSG = f"{pe('💀')} <b>YOU ARE BANNED</b> {pe('💀')}"
 PLEASE_USE_BUTTONS_MSG = f"{pe('🌙')} <b>PLEASE USE THE BUTTONS BELOW:</b>"
 
 # ==================== MULTIPLE ADMINS CONFIGURATION ====================
-ADMINS = [8334581306]
 
-OTP_GROUP_ID = -1003768160049
+def _parse_admin_ids(raw_value):
+    ids = []
+    for item in str(raw_value).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            ids.append(int(item))
+        except ValueError:
+            pass
+    return ids
+
+_DEFAULT_ADMINS = [8334581306]
+ADMINS = _parse_admin_ids(os.environ.get("ADMINS", os.environ.get("ADMIN_IDS", "8334581306"))) or _DEFAULT_ADMINS
+
+try:
+    OTP_GROUP_ID = int(os.environ.get("OTP_GROUP_ID", "-1003768160049").strip())
+except (TypeError, ValueError):
+    OTP_GROUP_ID = -1003768160049
 
 # ==================== WELCOME MESSAGE CONFIGURATION ====================
 WELCOME_MESSAGE = (
@@ -290,13 +307,26 @@ REFERRAL_PRICE = 0
 MIN_WITHDRAW = 50
 MAX_WITHDRAW = 10000
 
-# ==================== SUPPORT LINK (EDITABLE) ====================
-SUPPORT_LINK = "https://t.me/MinoXSupport0"      # সাপোর্ট লিংক পরিবর্তনযোগ্য
+# ==================== SUPPORT & LINK CONFIGURATION ====================
+
+def _env_value(*names, default=""):
+    for name in names:
+        value = os.environ.get(name)
+        if value is not None and value.strip():
+            return value.strip()
+    return default
+
+_DEFAULT_SUPPORT_LINK = "https://t.me/MinoXSupport0"
+SUPPORT_LINK = _env_value("SUPPORT_LINK", default=_DEFAULT_SUPPORT_LINK)
+PANEL_LINK = _env_value("PANEL_LINK", "PANEL", default=SUPPORT_LINK)
+CHANNEL_LINK = _env_value("CHANNEL_LINK", "CHANNEL", default=SUPPORT_LINK)
+OTP_GROUP_LINK = _env_value("OTP_GROUP_LINK", "OTP_GROUP", default=SUPPORT_LINK)
+DEVELOPER_LINK = _env_value("DEVELOPER_LINK", default=SUPPORT_LINK)
 
 request_queue = asyncio.Queue()
 MAX_WORKERS = 50000000000000000000000000000
 
-# অত্যন্ত দ্রুত এপিআই রিকোয়েস্ট নিশ্চিত করতে অপ্টিমাইজড ক্লায়েন্ট সেটিংস ও টাইমআউট বৃদ্ধি
+# Optimized client settings and increased timeouts for very fast API requests
 client_async = httpx.AsyncClient(
     http2=True,
     timeout=httpx.Timeout(connect=3.0, read=30.0, write=5.0, pool=15.0),
@@ -318,7 +348,7 @@ CHECK_INTERVAL = 0.2
 # ==================== HELPERS SECTION ====================
 
 def get_bangladesh_time():
-    """সার্ভার যেখানেই থাকুক, এটি সর্বদা সঠিক বাংলাদেশি সময় রিটার্ন করবে।"""
+    """Returns the correct Bangladesh time regardless of where the server is hosted."""
     return datetime.utcnow() + timedelta(hours=6)
 
 def normalize_number(number):
@@ -1202,7 +1232,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         msg = (
             f"{pe('🌟')} <b>TOP 10 OTP LEADERBOARD</b> {pe('🌟')}\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"{pe('💔')} আজ পর্যন্ত কেউ OTP পায়নি।\n"
+            f"{pe('💔')} No one has received an OTP yet.\n"
         )
     else:
         msg = (
@@ -1221,7 +1251,7 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             msg += f"{medal} <b>{name}</b>\n   {pe('💎')} <code>{count}</code> <b>OTPs</b>\n\n"
         msg += (
             "━━━━━━━━━━━━━━━━━━━━\n"
-            f"{pe('🌙')} <i>প্রতিদিন রাত ১২টায় রিসেট হয়</i>"
+            f"{pe('🌙')} <i>Resets every night at 12:00 AM</i>"
         )
 
     await update.message.reply_text(msg, parse_mode="HTML", reply_markup=main_keyboard(uid))
@@ -1270,7 +1300,7 @@ async def show_app_selection(update, context):
 
     if not services:
         await update.message.reply_text(
-            f"{pe('💔')} <b>দুঃখিত, এই মুহূর্তে কোনো সার্ভিস উপলব্ধ নেই।</b>\n⏳ অ্যাডমিন কর্তৃক সার্ভিস অ্যাড করার জন্য অপেক্ষা করুন।",
+            f"{pe('💔')} <b>Sorry, no services are available right now.</b>\n⏳ Please wait for an admin to add a service.",
             parse_mode="HTML",
             reply_markup=main_keyboard(uid)
         )
@@ -1280,7 +1310,7 @@ async def show_app_selection(update, context):
     keyboard = _build_services_keyboard(services)
     await update.message.reply_text(
         f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
-        f"<blockquote>{pe('✨')} নিচ থেকে আপনার পছন্দের <b>Service</b> নির্বাচন করুন:</blockquote>",
+        f"<blockquote>{pe('✨')} Select your preferred <b>Service</b> below:</blockquote>",
         parse_mode="HTML",
         reply_markup=keyboard
     )
@@ -1355,7 +1385,7 @@ async def monitor_loop(app):
                         processed_in_session.add(sms_key)
                         paid_data[sms_key] = {"uid": details["uid"], "otp": otp_code}
 
-                        # রিয়েল-টাইম ব্যালেন্স ও ওটিপি স্ট্যাটস রাইট
+                        # Real-time balance and OTP stats update
                         await update_db_balance(details["uid"], OTP_RATE)
                         add_otp_received(details["uid"])
                         log_global_activity(details["uid"], "OTP_RECEIVED", {"number": matched_key, "otp": otp_code, "sms": full_sms})
@@ -1408,8 +1438,8 @@ async def monitor_loop(app):
 
                         group_buttons = InlineKeyboardMarkup([
                             [
-                                ui_ibtn("‼️ PANEL", url="https://t.me/MinoXSupport0", style="primary"),
-                                ui_ibtn("📢 CHANNEL", url="https://t.me/MinoXSupport0", style="primary")
+                                ui_ibtn("‼️ PANEL", url=PANEL_LINK, style="primary"),
+                                ui_ibtn("📢 CHANNEL", url=CHANNEL_LINK, style="primary")
                             ]
                         ])
 
@@ -1441,8 +1471,8 @@ async def monitor_loop(app):
 
 async def fetch_number_async(range_str):
     """
-    যেকোনো এপিআই রেসপন্স (JSON, colon, pipe separated) অত্যন্ত দ্রুততার সাথে পার্স করে 
-    সঠিক অ্যাক্টিভ নম্বরটি রিটার্ন করার জন্য অপ্টিমাইজড এপিআই পার্সার।
+    Optimized API parser that parses any API response (JSON, colon-separated, pipe-separated)
+    very quickly and returns the correct active number.
     """
     try:
         url = f"{BASE_URL}/getnumber?api_key={API_KEY}&rid={range_str}&range={range_str}&target={range_str}&national=1&remove_plus=1"
@@ -1456,12 +1486,12 @@ async def fetch_number_async(range_str):
         if not raw_text:
             return None
             
-        # প্যানেলের বিভিন্ন এরর কীওয়ার্ডস স্কিপ করা
+        # Skip various panel error keywords
         err_keywords = ["NO_NUMBERS", "NO_NUMBER", "OUT_OF_STOCK", "BANNED", "LIMIT", "ERROR", "BALANCE", "EMPTY", "SQL"]
         if any(err in raw_text.upper() for err in err_keywords):
             return None
 
-        # ১. JSON রেসপন্স পার্সিং
+        # 1. JSON response parsing
         try:
             data = r.json()
             if isinstance(data, dict):
@@ -1480,15 +1510,15 @@ async def fetch_number_async(range_str):
         except:
             pass
 
-        # ২. টেক্সট রেসপন্স পার্সিং (ACCESS_NUMBER:ID:NUMBER বা ID|NUMBER বা ডিরেক্ট নম্বর)
+        # 2. Text response parsing (ACCESS_NUMBER:ID:NUMBER, ID|NUMBER, or direct number)
         parts = re.split(r'[:|]', raw_text)
         for part in reversed(parts):
             clean_part = re.sub(r'\D', '', part.strip())
-            # সাধারণত দেশীয়/আন্তর্জাতিক নম্বর ৭ থেকে ১৫ ডিজিট হয়ে থাকে
+            # Local/international numbers are usually 7 to 15 digits
             if len(clean_part) >= 7 and len(clean_part) <= 15 and clean_part.isdigit():
                 return {"number": clean_part, "otp_now": False, "otp": None, "sms": None}
                     
-        # ৩. যদি স্প্লিট ছাড়া র টেক্সটেই শুধু নম্বর থাকে
+        # 3. If the response contains only a number without separators
         clean_all = re.sub(r'\D', '', raw_text)
         if len(clean_all) >= 7 and len(clean_all) <= 15 and clean_all.isdigit():
             return {"number": clean_all, "otp_now": False, "otp": None, "sms": None}
@@ -1501,8 +1531,8 @@ async def fetch_number_async(range_str):
 
 async def fast_allocate_number_multi(query, context, ranges_list, sid):
     """
-    ইউজার ক্লিক করার সাথে সাথে ইউআই-তে তাৎক্ষণিক লোডিং স্ট্যাটাস প্রদানের মাধ্যমে 
-    ভুল বোঝাবুঝি দূর করে নম্বর এলোকেশন করার অপ্টিমাইজড মেথড।
+    Optimized method that shows an immediate loading status in the UI as soon as the user clicks,
+    reducing confusion while allocating a number.
     """
     uid = query.from_user.id
 
@@ -1510,7 +1540,7 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
         await query.message.edit_text(BANNED_MSG)
         return
 
-    # কাজ করে না কিন্তু ঠিকই কাজ করে সমস্যাটি সমাধানের জন্য তাৎক্ষণিক ইউজার ফিডব্যাক লোডিং
+    # Immediate user feedback loading to avoid confusion while the number is being allocated
     try:
         await query.message.edit_text(
             f"{pe('🎲')} <b>ALLOCATING YOUR NUMBER</b> {pe('🎲')}\n"
@@ -1536,9 +1566,9 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
     if not res or not res.get("number"):
         try:
             await query.message.edit_text(
-                f"{pe('💔')} <b>Number পাওয়া যায়নি।</b>\n\n"
-                f"<blockquote>{pe('❗️')} এই range/country-তে এখন number নেই বা server busy।\n"
-                "অন্য কোনো সার্ভিস বা কান্ট্রি চেষ্টা করুন।</blockquote>",
+                f"{pe('💔')} <b>No number found.</b>\n\n"
+                f"<blockquote>{pe('❗️')} There is no number available in this range/country right now, or the server is busy.\n"
+                "Try another service or country.</blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     ui_ibtn("🔙 BACK", callback_data="back_services", style="danger")
@@ -1580,7 +1610,7 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
 
     keyboard = InlineKeyboardMarkup([
         [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-        [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+        [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
     ])
     try:
         await query.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
@@ -1654,7 +1684,7 @@ async def process_auto_number(update, context, range_text):
 
         keyboard = InlineKeyboardMarkup([
             [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-            [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+            [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
         ])
         await status_msg.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
 
@@ -1739,7 +1769,7 @@ async def process_numbers(update_or_query, context, range_text, count):
 
         keyboard = InlineKeyboardMarkup([
             [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-            [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+            [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
         ])
 
         await status_msg.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
@@ -2126,7 +2156,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     raw_text = update.message.text.strip() if update.message.text else ""
     
-    # হোয়াইট বোল্ড স্টাইলিস্ট ইউনিকোড লেখাকে নরমাল ডিকোড করার স্মার্ট মেথড
+    # Smart method to decode stylized bold Unicode text back to normal text
     text = normalize_stylized_text(raw_text).strip()
 
     # 🛡️ SMART CHAT GUARD
@@ -2381,7 +2411,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"{pe('❌')} <b>CANCELLED</b>", reply_markup=main_keyboard(uid))
         return
 
-    # PROFILE বাটন ডিটেকশন (এখান থেকেই ব্যালেন্স এবং উইথড্র ইনলাইন বাটন হ্যান্ডেল করা হয়েছে)
+    # PROFILE button detection (balance and withdraw inline button are handled here)
     if "PROFILE" in text:
         user_data = get_user(uid)
         stats = get_user_stats(uid)
@@ -2434,7 +2464,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         support_text = f"{pe('💙')} <b>SUPPORT PANEL</b> {pe('💙')}\n\nCLICK THE BUTTONS BELOW TO CONTACT SUPPORT"
         keyboard = InlineKeyboardMarkup([
             [ui_ibtn("💬 SUPPORT", url=SUPPORT_LINK, style="primary")],
-            [ui_ibtn("👨‍💻 DEVELOPER", url="https://t.me/MinoXSupport0", style="danger")]
+            [ui_ibtn("👨‍💻 DEVELOPER", url=DEVELOPER_LINK, style="danger")]
         ])
         await update.message.reply_text(support_text, reply_markup=keyboard, parse_mode="HTML")
         return
@@ -2458,11 +2488,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         all_uids = list(user_db.keys())
         
         if not all_uids:
-            await update.message.reply_text(f"{pe('💔')} <b>পাঠানোর জন্য কোনো ইউজার পাওয়া যায়নি!</b>")
+            await update.message.reply_text(f"{pe('💔')} <b>No users found to send the message to!</b>")
             return
 
         success_ids, fail_ids = [], []
-        status_msg = await update.message.reply_text(f"{pe('🎸')} <b>ব্রডকাস্ট শুরু হয়েছে...</b>\n{pe('⭐️')} <b>টার্গেট:</b> {len(all_uids)} জন ইউজার।", parse_mode="HTML")
+        status_msg = await update.message.reply_text(f"{pe('🎸')} <b>Broadcast started...</b>\n{pe('⭐️')} <b>Target:</b> {len(all_uids)} users.", parse_mode="HTML")
 
         def format_broadcast_caption(caption_text):
             if not caption_text:
@@ -2474,14 +2504,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 target_id = int(user_id_str)
                 
-                # টেক্সট মেসেজ
+                # Text message
                 if update.message.text:
                     await context.bot.send_message(
                         chat_id=target_id, 
                         text=format_broadcast_caption(update.message.text), 
                         parse_mode="HTML"
                     )
-                # ফটো
+                # Photo
                 elif update.message.photo:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_photo(
@@ -2490,7 +2520,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # ভিডিও
+                # Video
                 elif update.message.video:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_video(
@@ -2499,7 +2529,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # ডকুমেন্ট
+                # Document
                 elif update.message.document:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_document(
@@ -2508,7 +2538,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # অডিও
+                # Audio
                 elif update.message.audio:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_audio(
@@ -2517,7 +2547,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # ভয়েস
+                # Voice
                 elif update.message.voice:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_voice(
@@ -2526,7 +2556,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # অ্যানিমেশন
+                # Animation
                 elif update.message.animation:
                     caption = format_broadcast_caption(update.message.caption) if update.message.caption else None
                     await context.bot.send_animation(
@@ -2535,7 +2565,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         caption=caption,
                         parse_mode="HTML" if caption else None
                     )
-                # স্টিকার
+                # Sticker
                 elif update.message.sticker:
                     await context.bot.send_sticker(
                         chat_id=target_id,
@@ -2551,7 +2581,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     except:
                         await context.bot.send_message(
                             chat_id=target_id,
-                            text=f"{pe('⭐️')} <b>ADMIN NOTICE :</b>\n\nআপনার জন্য একটি নতুন বার্তা আছে, কিন্তু এটি প্রদর্শন করা সম্ভব হয়নি।",
+                            text=f"{pe('⭐️')} <b>ADMIN NOTICE :</b>\n\nYou have a new message, but it could not be displayed.",
                             parse_mode="HTML"
                         )
                 success_ids.append(user_id_str)
@@ -2701,7 +2731,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ==================== COHERENT INLINE ADMIN ROUTING ====================
 
-    # ১. ব্যাক টু অ্যাডমিন মেইন মেনু
+    # 1. Back to admin main menu
     if data == "adm_menu_back_to_admin":
         admin_text = get_admin_panel_text()
         await query.message.edit_text(
@@ -2711,7 +2741,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ২. ব্যাক টু নরমাল ইউজার কীবোর্ড
+    # 2. Back to normal user keyboard
     if data == "adm_menu_back_to_main":
         await query.message.delete()
         await context.bot.send_message(
@@ -2721,7 +2751,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৩. ইনলাইন ইউজার ম্যানেজমেন্ট সাব-মেনু
+    # 3. Inline user management submenu
     if data == "adm_menu_user_mgnt":
         await query.message.edit_text(
             f"{pe('🐺')} <b>USER MANAGEMENT PANEL</b>\n───────────────────\n{pe('⭐️')} <b>Select an action from below:</b>",
@@ -2730,7 +2760,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৪. ইনলাইন সিস্টেম কনফিগারেশন সাব-মেনু
+    # 4. Inline system configuration submenu
     if data == "adm_menu_sys_config":
         await query.message.edit_text(
             f"{pe('🪐')} <b>SYSTEM CONFIGURATION PANEL</b>\n───────────────────\n{pe('⭐️')} <b>Select an action from below:</b>",
@@ -2739,7 +2769,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৫. ইউজার ম্যানেজমেন্ট অপশনস
+    # 5. User management options
     if data == "adm_usermgnt_broadcast":
         context.user_data["broadcast_mode"] = True
         await query.message.edit_text(
@@ -2772,7 +2802,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text(f"{pe('💔')} <b>No data.</b>")
         return
 
-    # ৬. সিস্টেম কনফিগারেশন অপশনস
+    # 6. System configuration options
     if data == "adm_sys_stats":
         t_n, t_o, s_n, s_o, tot_n, tot_o = get_global_system_stats()
         msg = (
@@ -2841,7 +2871,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৭. সার্ভিস ব্যাক-টু-লিস্ট
+    # 7. Services back to list
     if data == "manage_svc_back_to_list":
         kb = build_manage_services_inline_keyboard()
         await query.message.edit_text(
@@ -2852,7 +2882,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৮. সার্ভিস অ্যাড করার ইনপুট ট্রিগার
+    # 8. Trigger add service input
     if data == "manage_svc_add":
         context.user_data["admin_state"] = "waiting_for_add_service_name_inline"
         await query.message.edit_text(
@@ -2862,7 +2892,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ৯. সার্ভিস রেনেম ইনিশিয়েট
+    # 9. Initiate service rename
     if data.startswith("manage_svc_rename_init_"):
         svc_name = data.replace("manage_svc_rename_init_", "")
         context.user_data["admin_state"] = "waiting_for_rename_service_inline"
@@ -2875,7 +2905,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১০. সার্ভিস ডিলিট ইনিশিয়েট
+    # 10. Initiate service delete
     if data.startswith("manage_svc_delete_init_"):
         svc_name = data.replace("manage_svc_delete_init_", "")
         kb = InlineKeyboardMarkup([
@@ -2891,7 +2921,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১১. চূড়ান্ত সার্ভিস ডিলিট প্রসেস
+    # 11. Final service delete process
     if data.startswith("manage_svc_delete_do_"):
         svc_name = data.replace("manage_svc_delete_do_", "")
         custom_svcs = load_custom_services()
@@ -2908,7 +2938,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১২. সার্ভিস ডিটেইলস ভিউ
+    # 12. Service details view
     if data.startswith("manage_svc_view_"):
         svc_name = data.replace("manage_svc_view_", "")
         kb = build_service_detail_keyboard(svc_name)
@@ -2925,7 +2955,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১৩. দেশের আন্ডারে থাকা রেঞ্জ সমূহের ভিউ
+    # 13. View ranges under a country
     if data.startswith("manage_svc_country_view_"):
         parts = data.replace("manage_svc_country_view_", "").split("_", 1)
         svc_name = parts[0]
@@ -2950,7 +2980,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১৪. রেঞ্জ অ্যাড করার প্রম্পট
+    # 14. Add range prompt
     if data.startswith("manage_svc_add_range_"):
         parts = data.replace("manage_svc_add_range_", "").split("_", 1)
         svc_name = parts[0]
@@ -2972,7 +3002,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১৫. রেঞ্জ ডিলিট অ্যাকশন
+    # 15. Delete range action
     if data.startswith("manage_svc_delete_range_"):
         parts = data.replace("manage_svc_delete_range_", "").rsplit("_", 2)
         if len(parts) < 3:
@@ -3008,7 +3038,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
         return
 
-    # ১৬. সম্পূর্ণ দেশ ডিলিটের কনফার্মেশন স্ক্রিন
+    # 16. Full country delete confirmation screen
     if data.startswith("manage_svc_delete_country_confirm_"):
         parts = data.replace("manage_svc_delete_country_confirm_", "").split("_", 1)
         svc_name = parts[0]
@@ -3027,7 +3057,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # XVII. চূড়ান্ত দেশ ডিলিট প্রসেস
+    # 17. Final country delete process
     if data.startswith("manage_svc_delete_country_do_"):
         parts = data.replace("manage_svc_delete_country_do_", "").split("_", 1)
         svc_name = parts[0]
@@ -3057,7 +3087,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    # ১৮. কান্ট্রি রেনেম ইনিশিয়েট
+    # 18. Initiate country rename
     if data.startswith("manage_svc_rename_country_init_"):
         parts = data.replace("manage_svc_rename_country_init_", "").split("_", 1)
         svc_name = parts[0]
@@ -3076,7 +3106,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # ১৯. রেঞ্জ এডিট ইনিশিয়েট
+    # 19. Initiate range edit
     if data.startswith("manage_svc_edit_range_init_"):
         parts = data.replace("manage_svc_edit_range_init_", "").rsplit("_", 2)
         svc_name, country_name, range_val = parts[0], parts[1], parts[2]
@@ -3124,7 +3154,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.edit_text(
             f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
             f"<blockquote>📱 Service: <b>{html.escape(str(sid))}</b></blockquote>\n"
-            f"<blockquote>🌍 আপনার পছন্দের <b>Country</b> সিলেক্ট করুন:</blockquote>",
+            f"<blockquote>🌍 Select your preferred <b>Country</b>:</blockquote>",
             parse_mode="HTML",
             reply_markup=keyboard
         )
@@ -3168,13 +3198,13 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "back_services":
         services = load_custom_services()
         if not services:
-            await query.message.edit_text(f"{pe('❌')} <b>Services লোড করা যায়নি।</b>")
+            await query.message.edit_text(f"{pe('❌')} <b>Could not load services.</b>")
             return
         context.user_data["la_services"] = services
         keyboard = _build_services_keyboard(services)
         await query.message.edit_text(
             f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
-            "<blockquote>📱 নিচ থেকে একটি <b>Service</b> সিলেক্ট করুন:</blockquote>",
+            "<blockquote>📱 Select a <b>Service</b> below:</blockquote>",
             parse_mode="HTML",
             reply_markup=keyboard
         )
@@ -3186,7 +3216,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if r_text:
             try:
                 await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup([[
-                    ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")
+                    ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")
                 ]]))
             except:
                 pass

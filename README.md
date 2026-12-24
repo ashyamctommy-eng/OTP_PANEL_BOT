@@ -84,11 +84,21 @@ python bot.py
 
 ### 2. Add variables
 
-| Variable | Required | Description |
-| :--- | :---: | :--- |
-| `BOT_TOKEN` | ✅ | Telegram bot token used by the bot. |
-| `API_KEY` | ✅ | API key for the OTP number panel. |
-| `DATA_DIR` | Optional | Directory for persistent JSON data, for example `/data`. |
+| Variable | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `BOT_TOKEN` | ✅ | none | Telegram bot token used by the bot. |
+| `API_KEY` | Optional | built-in panel key | OTP panel API key. Set this to override the default key in `bot.py`. |
+| `DATA_DIR` | Optional | `.` | Directory for persistent JSON data, for example `/data`. |
+| `ADMINS` | Optional | `8334581306` | Comma-separated numeric Telegram user IDs allowed to open the Admin Panel. Alias: `ADMIN_IDS`. |
+| `OTP_GROUP_ID` | Optional | `-1003768160049` | Numeric Telegram group chat ID that receives OTP alerts. |
+| `OTP_GROUP_LINK` | Optional | `SUPPORT_LINK` | URL for the **OTP GROUP** button. Alias: `OTP_GROUP`. |
+| `CHANNEL_LINK` | Optional | `SUPPORT_LINK` | URL for the **CHANNEL** button. Alias: `CHANNEL`. |
+| `PANEL_LINK` | Optional | `SUPPORT_LINK` | URL for the **PANEL** button. Alias: `PANEL`. |
+| `SUPPORT_LINK` | Optional | `https://t.me/MinoXSupport0` | URL for the **SUPPORT** button. |
+| `DEVELOPER_LINK` | Optional | `SUPPORT_LINK` | URL for the **DEVELOPER** button. |
+
+> [!TIP]
+> Set `OTP_GROUP`, `CHANNEL`, and `PANEL` to direct URLs if you prefer the short variable names. Use `OTP_GROUP_ID` for the numeric group chat ID that receives OTP alerts.
 
 ### 3. Persist data
 
@@ -105,6 +115,46 @@ python bot.py
 | `railway.json` | Nixpacks build and deploy configuration. |
 | `.gitignore` | Keeps runtime data and secrets out of Git. |
 | `README.md` | Project documentation. |
+
+---
+
+## 🛠️ Admin Management Guide
+
+Admin access is controlled by `ADMINS`. The default admin ID is `8334581306`; set `ADMINS=123456789,987654321` in Railway to allow multiple admins.
+
+### Add a service
+
+1. Open **⚙️ ADMIN PANEL ⚙️** from the main reply keyboard.
+2. Tap **🛠️ MANAGE SERVICES**.
+3. Tap **➕ ADD SERVICE**.
+4. Send the service name, for example `FACEBOOK`.
+5. The service is created and the Manage Services menu returns.
+
+### Add a range (number prefix)
+
+1. In **MANAGE SERVICES**, tap the service button, for example **📁 FACEBOOK**.
+2. Tap **➕ ADD RANGE**.
+3. Send one range pattern, for example `23672XXX`.
+4. The bot detects the country and flag automatically, adds the range under that country, and opens the country's range screen.
+5. Repeat **➕ ADD RANGE** for each additional range. Each submission adds one range.
+
+### Add multiple ranges or numbers
+
+The admin panel accepts one range per submission. There is no bulk-add screen and no screen for adding individual phone numbers. To add multiple ranges, repeat **➕ ADD RANGE** for each range pattern. The panel API supplies the actual numbers from those ranges when users request them.
+
+### Manage countries and ranges
+
+- **Service screen:** tap a country button to open that country's ranges.
+- **Country screen:** each range has **❌ {range}** to delete it and **✏️ EDIT** to change it.
+- **➕ ADD RANGE:** adds another range to the selected country.
+- **✏️ RENAME COUNTRY:** changes the country display name.
+- **🗑️ DELETE COUNTRY:** asks for confirmation, then removes all ranges in that country.
+- **🗑️ DELETE SERVICE:** asks for confirmation, then removes the service and all of its ranges.
+- **✏️ RENAME:** changes a service name from the service screen.
+
+### How users get numbers
+
+Users tap **📞 GET NUMBER**, choose a service and country, and the bot requests a number from the panel API using the matching range. In the current code, each user request allocates one number at a time.
 
 ---
 
@@ -133,6 +183,12 @@ pip install -r requirements.txt
 export BOT_TOKEN="your-telegram-bot-token"
 export API_KEY="your-panel-api-key"
 export DATA_DIR="./data"
+export ADMINS="8334581306"
+export OTP_GROUP_ID="-1003768160049"
+export OTP_GROUP_LINK="https://t.me/your_otp_group"
+export CHANNEL_LINK="https://t.me/your_channel"
+export PANEL_LINK="https://t.me/your_panel"
+export SUPPORT_LINK="https://t.me/your_support"
 
 python bot.py
 ```
