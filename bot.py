@@ -9,7 +9,7 @@ import pyotp
 import random
 import string
 from datetime import datetime, timedelta
-from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup, Message, Bot, CallbackQuery
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters, CallbackQueryHandler
 
 # ==================== CONFIG SECTION ====================
@@ -37,15 +37,250 @@ ACTIVITY_LOGS_FILE = os.path.join(DATA_DIR, "activity_logs.json")
 DATA_RANGE_FILE = os.path.join(DATA_DIR, "datarange.json")
 CUSTOM_SERVICES_FILE = os.path.join(DATA_DIR, "custom_services.json")
 
+
+# ==================== PREMIUM EMOJI & RICH HTML UI LAYER ====================
+
+_PREMIUM_EMOJI_IDS = {
+    "🦋": "5920049450402714189",
+    "⭐": "5918258565004398657",
+    "💀": "5917879632924776345",
+    "☠": "5920139017650703862",
+    "💔": "5920538599933087300",
+    "🐍": "5920289895556845426",
+    "🎸": "5920009601696140960",
+    "🎵": "5920213535333290301",
+    "💃": "5920310219342089719",
+    "😆": "5920325767123701760",
+    "👅": "5920373479915392949",
+    "🐺": "5920225337903419080",
+    "🐱": "5920174511260438151",
+    "🍙": "5920495207878497031",
+    "😎": "5920223851844734130",
+    "❤": "5920184415455022311",
+    "💙": "5920174446835928382",
+    "💜": "5920241405376073110",
+    "🌙": "5920110378808773993",
+    "🌜": "5918093058439647614",
+    "✨": "5920014038397357103",
+    "☀": "5920236221350547046",
+    "🌞": "5919984905634189032",
+    "💎": "5920279261217820923",
+    "⭕": "5920394920392134362",
+    "❌": "5920447890223795327",
+    "❗": "5920498678212071229",
+    "💗": "5920252920183393552",
+    "💖": "5920068086265812920",
+    "💓": "5920436744783662684",
+    "💘": "5918256700988592070",
+    "❄": "5920391432878690157",
+    "🎲": "5917982291233082734",
+    "🪐": "5917764282988105194",
+    "🌟": "5920333188827189204",
+    "🌧": "5920339592623427269",
+    "☁": "5918156095674650279",
+    "🎀": "5920180257926680073",
+    "🐾": "5920411430246420203",
+    "💕": "5920052744642630170",
+    "🥺": "5917878357319487610",
+    "🐰": "5920326415663762971",
+    "🐇": "5920041212655439876",
+    "🕺": "5920277113734172769",
+    "👼": "5920334949763780533",
+    "🐹": "5920175219930041680",
+    "🩸": "5920475455323901715",
+}
+
+_PREMIUM_EMOJI_RE = re.compile(
+    "|".join(re.escape(k) + r"\ufe0f?" for k in sorted(_PREMIUM_EMOJI_IDS, key=len, reverse=True))
+)
+_PREMIUM_PROTECTED_RE = re.compile(
+    r'(<code>.*?</code>|<pre>.*?</pre>|<a\b[^>]*>.*?</a>|<tg-emoji\b[^>]*>.*?</tg-emoji>)',
+    re.DOTALL,
+)
+
+def pe(emoji, fallback=None):
+    """Return an HTML Telegram premium emoji tag for a supported emoji."""
+    base = str(emoji).replace("\ufe0f", "")
+    emoji_id = _PREMIUM_EMOJI_IDS.get(base)
+    if not emoji_id:
+        return fallback or emoji
+    return f'<tg-emoji emoji-id="{emoji_id}">{fallback or emoji}</tg-emoji>'
+
+def pe_id(emoji):
+    return _PREMIUM_EMOJI_IDS.get(str(emoji).replace("\ufe0f", ""))
+
+def _premium_replacement(match):
+    emoji = match.group(0)
+    emoji_id = _PREMIUM_EMOJI_IDS.get(emoji.replace("\ufe0f", ""))
+    return f'<tg-emoji emoji-id="{emoji_id}">{emoji}</tg-emoji>' if emoji_id else emoji
+
+def premiumize(text):
+    """Convert supported emojis into Telegram premium emoji tags, keeping code blocks intact."""
+    if not isinstance(text, str) or not text:
+        return text
+    parts = _PREMIUM_PROTECTED_RE.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _PREMIUM_EMOJI_RE.sub(_premium_replacement, parts[i])
+    return "".join(parts)
+
+_BUTTON_ICON_ALIASES = {
+    "🔙": "🌙",
+    "◀": "🌙",
+    "✅": "✨",
+    "🎉": "✨",
+    "💰": "💎",
+    "💵": "💎",
+    "💸": "💗",
+    "🎁": "💕",
+    "🏆": "⭐",
+    "💬": "💙",
+    "📢": "⭐",
+    "📊": "🪐",
+    "📈": "🪐",
+    "⚙": "🪐",
+    "🛠": "🐍",
+    "👥": "🐺",
+    "👤": "😎",
+    "📱": "🎲",
+    "📞": "🎲",
+    "📶": "🎲",
+    "🔍": "🪐",
+    "⚠": "❗",
+    "🚫": "💀",
+    "🗑": "💀",
+    "➕": "✨",
+    "✏": "🎸",
+    "📁": "🐍",
+    "🔄": "⭐",
+    "💳": "💎",
+    "📝": "⭐",
+    "🆔": "⭐",
+    "📜": "⭐",
+    "🔓": "✨",
+    "⛔": "💀",
+    "📂": "🐍",
+    "👨‍💻": "😎",
+    "🎧": "💙",
+    "🏦": "💎",
+    "➖": "💗",
+    "🚀": "⭐",
+    "🌍": "🪐",
+    "🌐": "🪐",
+    "🔥": "💗",
+    "‼": "⭐",
+    "📩": "💙",
+    "🔑": "💎",
+    "📞": "🎲",
+    "🏷": "⭐",
+    "🗝": "⭐",
+}
+
+def _button_icon(text):
+    label = str(text)
+    for alias, premium in sorted(_BUTTON_ICON_ALIASES.items(), key=lambda item: len(item[0]), reverse=True):
+        if alias in label:
+            return pe_id(premium)
+    for ch in label:
+        emoji_id = pe_id(ch)
+        if emoji_id:
+            return emoji_id
+    return None
+
+def _apply_button_style(text, kwargs, inline=True):
+    label = str(text).upper()
+    if inline and ("BACK" in label or "◀" in label) and "callback_data" in kwargs:
+        kwargs["style"] = "link"
+    elif "style" not in kwargs:
+        if any(word in label for word in ("CANCEL", "DELETE", "REJECT", "BAN", "REMOVE")):
+            kwargs["style"] = "danger"
+        else:
+            kwargs["style"] = "primary"
+    return kwargs
+
+def ui_kbtn(text, *args, **kwargs):
+    kwargs = _apply_button_style(text, kwargs, inline=False)
+    if "icon_custom_emoji_id" not in kwargs:
+        icon = _button_icon(text)
+        if icon:
+            kwargs["icon_custom_emoji_id"] = icon
+    return KeyboardButton(text, *args, **kwargs)
+
+def ui_ibtn(text, *args, **kwargs):
+    kwargs = _apply_button_style(text, kwargs, inline=True)
+    if "icon_custom_emoji_id" not in kwargs:
+        icon = _button_icon(text)
+        if icon:
+            kwargs["icon_custom_emoji_id"] = icon
+    return InlineKeyboardButton(text, *args, **kwargs)
+
+def _ui_prepare_text(text, kwargs):
+    if not isinstance(text, str):
+        return text, kwargs
+    kwargs = dict(kwargs)
+    if kwargs.get("parse_mode") is None:
+        kwargs["parse_mode"] = "HTML"
+    return premiumize(text), kwargs
+
+def _ui_prepare_caption(kwargs):
+    caption = kwargs.get("caption")
+    if isinstance(caption, str):
+        kwargs = dict(kwargs)
+        if kwargs.get("parse_mode") is None:
+            kwargs["parse_mode"] = "HTML"
+        kwargs["caption"] = premiumize(caption)
+    return kwargs
+
+_ORIG_MESSAGE_REPLY_TEXT = Message.reply_text
+async def _ui_message_reply_text(self, text, *args, **kwargs):
+    text, kwargs = _ui_prepare_text(text, kwargs)
+    return await _ORIG_MESSAGE_REPLY_TEXT(self, text, *args, **kwargs)
+Message.reply_text = _ui_message_reply_text
+
+_ORIG_MESSAGE_EDIT_TEXT = Message.edit_text
+async def _ui_message_edit_text(self, text, *args, **kwargs):
+    text, kwargs = _ui_prepare_text(text, kwargs)
+    return await _ORIG_MESSAGE_EDIT_TEXT(self, text, *args, **kwargs)
+Message.edit_text = _ui_message_edit_text
+
+_ORIG_CALLBACK_EDIT_TEXT = CallbackQuery.edit_message_text
+async def _ui_callback_edit_text(self, text, *args, **kwargs):
+    text, kwargs = _ui_prepare_text(text, kwargs)
+    return await _ORIG_CALLBACK_EDIT_TEXT(self, text, *args, **kwargs)
+CallbackQuery.edit_message_text = _ui_callback_edit_text
+
+_ORIG_BOT_SEND_MESSAGE = Bot.send_message
+async def _ui_bot_send_message(self, chat_id, text, *args, **kwargs):
+    text, kwargs = _ui_prepare_text(text, kwargs)
+    return await _ORIG_BOT_SEND_MESSAGE(self, chat_id, text, *args, **kwargs)
+Bot.send_message = _ui_bot_send_message
+
+def _wrap_caption_method(original):
+    async def wrapper(self, *args, **kwargs):
+        kwargs = _ui_prepare_caption(kwargs)
+        return await original(self, *args, **kwargs)
+    return wrapper
+
+Bot.send_document = _wrap_caption_method(Bot.send_document)
+Bot.send_photo = _wrap_caption_method(Bot.send_photo)
+Bot.send_video = _wrap_caption_method(Bot.send_video)
+Bot.send_audio = _wrap_caption_method(Bot.send_audio)
+Bot.send_voice = _wrap_caption_method(Bot.send_voice)
+Bot.send_animation = _wrap_caption_method(Bot.send_animation)
+
+BANNED_MSG = f"{pe('💀')} <b>YOU ARE BANNED</b> {pe('💀')}"
+PLEASE_USE_BUTTONS_MSG = f"{pe('🌙')} <b>PLEASE USE THE BUTTONS BELOW:</b>"
+
 # ==================== MULTIPLE ADMINS CONFIGURATION ====================
 ADMINS = [8334581306]
 
 OTP_GROUP_ID = -1003768160049
 
 # ==================== WELCOME MESSAGE CONFIGURATION ====================
-WELCOME_MESSAGE = """⚡ 𝗠𝗜𝗡𝗢 𝗦𝗠𝗦 𝗣𝗔𝗡𝗘𝗟 𝗕𝗢𝗧 ⚡ 
-━━━━━━━━━━━━━━━━━━━━━━
-🟢 𝗣𝗿𝗲𝗺𝗶𝘂𝗺 & ⚡ 𝗙𝗮𝘀𝘁 𝗦𝗲𝗿𝘃𝗶𝗰𝗲 🟢"""
+WELCOME_MESSAGE = (
+    f"{pe('🦋')} <b>𝗣𝗜𝗣𝗦 𝗢𝗧𝗣 𝗕𝗢𝗧</b> {pe('🦋')}\n"
+    "━━━━━━━━━━━━━━━━━━━━━━\n"
+    f"{pe('⭐️')} <b>𝗣𝗿𝗲𝗺𝗶𝘂𝗺 &amp; ⚡ 𝗙𝗮𝘀𝘁 𝗦𝗲𝗿𝘃𝗶𝗰𝗲</b> {pe('✨')}"
+)
 
 # ==================== OTP RATE CONFIGURATION ====================
 OTP_RATE = 0.00
@@ -559,29 +794,29 @@ def detect_service(full_sms):
 
 def main_keyboard(user_id):
     keyboard = [
-        [KeyboardButton(text=f"📞 {make_bold_unicode('GET NUMBER')}", style="primary")],
+        [ui_kbtn(text=f"📞 {make_bold_unicode('GET NUMBER')}", style="primary")],
         [
-            KeyboardButton(text=f"👥 {make_bold_unicode('REFER AND EARN')}", style="primary"),
-            KeyboardButton(text=f"👤 {make_bold_unicode('PROFILE')}", style="primary")
+            ui_kbtn(text=f"👥 {make_bold_unicode('REFER AND EARN')}", style="primary"),
+            ui_kbtn(text=f"👤 {make_bold_unicode('PROFILE')}", style="primary")
         ],
-        [KeyboardButton(text=f"🏆 {make_bold_unicode('LEADERBOARD')}", style="primary")],
-        [KeyboardButton(text=f"💬 {make_bold_unicode('SUPPORT')}", style="primary")]
+        [ui_kbtn(text=f"🏆 {make_bold_unicode('LEADERBOARD')}", style="primary")],
+        [ui_kbtn(text=f"💬 {make_bold_unicode('SUPPORT')}", style="primary")]
     ]
 
     if is_admin(user_id):
-        keyboard.append([KeyboardButton(text=f"⚙️ {make_bold_unicode('ADMIN PANEL')} ⚙️", style="danger")])
+        keyboard.append([ui_kbtn(text=f"⚙️ {make_bold_unicode('ADMIN PANEL')} ⚙️", style="danger")])
 
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 def cancel_keyboard():
-    keyboard = [[KeyboardButton(f"❌ {make_bold_unicode('CANCEL')}", style="danger")]]
+    keyboard = [[ui_kbtn(f"❌ {make_bold_unicode('CANCEL')}", style="danger")]]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 def withdraw_method_keyboard():
     keyboard = ReplyKeyboardMarkup([
-        [KeyboardButton(f"📱 {make_bold_unicode('BKASH')}", style="primary"), KeyboardButton(f"💵 {make_bold_unicode('NAGAD')}", style="primary")],
-        [KeyboardButton(f"🚀 {make_bold_unicode('ROCKET')}", style="primary"), KeyboardButton(f"🏦 {make_bold_unicode('BINANCE')}", style="primary")],
-        [KeyboardButton(f"❌ {make_bold_unicode('CANCEL')}", style="danger")]
+        [ui_kbtn(f"📱 {make_bold_unicode('BKASH')}", style="primary"), ui_kbtn(f"💵 {make_bold_unicode('NAGAD')}", style="primary")],
+        [ui_kbtn(f"🚀 {make_bold_unicode('ROCKET')}", style="primary"), ui_kbtn(f"🏦 {make_bold_unicode('BINANCE')}", style="primary")],
+        [ui_kbtn(f"❌ {make_bold_unicode('CANCEL')}", style="danger")]
     ], resize_keyboard=True)
     return keyboard
 
@@ -617,38 +852,38 @@ def get_grouped_countries_for_service(service):
 
 def build_admin_main_inline_keyboard():
     buttons = [
-        [InlineKeyboardButton(make_bold_unicode("👥 USER MANAGEMENT"), callback_data="adm_menu_user_mgnt", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("⚙️ SYSTEM CONFIGURATION"), callback_data="adm_menu_sys_config", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("🛠️ MANAGE SERVICES"), callback_data="manage_svc_back_to_list", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("🔙 BACK TO MAIN MENU"), callback_data="adm_menu_back_to_main", style="danger")]
+        [ui_ibtn(make_bold_unicode("👥 USER MANAGEMENT"), callback_data="adm_menu_user_mgnt", style="primary")],
+        [ui_ibtn(make_bold_unicode("⚙️ SYSTEM CONFIGURATION"), callback_data="adm_menu_sys_config", style="primary")],
+        [ui_ibtn(make_bold_unicode("🛠️ MANAGE SERVICES"), callback_data="manage_svc_back_to_list", style="primary")],
+        [ui_ibtn(make_bold_unicode("🔙 BACK TO MAIN MENU"), callback_data="adm_menu_back_to_main", style="danger")]
     ]
     return InlineKeyboardMarkup(buttons)
 
 def build_user_management_inline_keyboard():
     buttons = [
-        [InlineKeyboardButton(make_bold_unicode("📢 BROADCAST TO ALL"), callback_data="adm_usermgnt_broadcast", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("🆔 GET ALL USER ID"), callback_data="adm_usermgnt_get_ids", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("💰 ALL USER BALANCE"), callback_data="adm_usermgnt_all_balance", style="primary")],
-        [InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
+        [ui_ibtn(make_bold_unicode("📢 BROADCAST TO ALL"), callback_data="adm_usermgnt_broadcast", style="primary")],
+        [ui_ibtn(make_bold_unicode("🆔 GET ALL USER ID"), callback_data="adm_usermgnt_get_ids", style="primary")],
+        [ui_ibtn(make_bold_unicode("💰 ALL USER BALANCE"), callback_data="adm_usermgnt_all_balance", style="primary")],
+        [ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
     ]
     return InlineKeyboardMarkup(buttons)
 
 def build_system_config_inline_keyboard():
     buttons = [
         [
-            InlineKeyboardButton(make_bold_unicode("📈 SYSTEM STATS"), callback_data="adm_sys_stats", style="primary"),
-            InlineKeyboardButton(make_bold_unicode("👤 USER CHECK"), callback_data="adm_sys_user_check", style="primary")
+            ui_ibtn(make_bold_unicode("📈 SYSTEM STATS"), callback_data="adm_sys_stats", style="primary"),
+            ui_ibtn(make_bold_unicode("👤 USER CHECK"), callback_data="adm_sys_user_check", style="primary")
         ],
         [
-            InlineKeyboardButton(make_bold_unicode("⛔ BAN USER"), callback_data="adm_sys_ban", style="danger"),
-            InlineKeyboardButton(make_bold_unicode("🔓 UNBAN USER"), callback_data="adm_sys_unban", style="success")
+            ui_ibtn(make_bold_unicode("⛔ BAN USER"), callback_data="adm_sys_ban", style="danger"),
+            ui_ibtn(make_bold_unicode("🔓 UNBAN USER"), callback_data="adm_sys_unban", style="success")
         ],
-        [InlineKeyboardButton(make_bold_unicode("📜 BANNED LIST"), callback_data="adm_sys_banned_list", style="primary")],
+        [ui_ibtn(make_bold_unicode("📜 BANNED LIST"), callback_data="adm_sys_banned_list", style="primary")],
         [
-            InlineKeyboardButton(make_bold_unicode("➕ ADD BALANCE"), callback_data="adm_sys_add_bal", style="success"),
-            InlineKeyboardButton(make_bold_unicode("➖ REMOVE BALANCE"), callback_data="adm_sys_rem_bal", style="danger")
+            ui_ibtn(make_bold_unicode("➕ ADD BALANCE"), callback_data="adm_sys_add_bal", style="success"),
+            ui_ibtn(make_bold_unicode("➖ REMOVE BALANCE"), callback_data="adm_sys_rem_bal", style="danger")
         ],
-        [InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
+        [ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
     ]
     return InlineKeyboardMarkup(buttons)
 
@@ -657,9 +892,9 @@ def build_manage_services_inline_keyboard():
     buttons = []
     for s in custom_svcs:
         sid = s.get("sid", "UNKNOWN")
-        buttons.append([InlineKeyboardButton(make_bold_unicode(f"📁 {sid.upper()}"), callback_data=f"manage_svc_view_{sid}", style="primary")])
-    buttons.append([InlineKeyboardButton(make_bold_unicode("➕ ADD SERVICE"), callback_data="manage_svc_add", style="success")])
-    buttons.append([InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")])
+        buttons.append([ui_ibtn(make_bold_unicode(f"📁 {sid.upper()}"), callback_data=f"manage_svc_view_{sid}", style="primary")])
+    buttons.append([ui_ibtn(make_bold_unicode("➕ ADD SERVICE"), callback_data="manage_svc_add", style="success")])
+    buttons.append([ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")])
     return InlineKeyboardMarkup(buttons)
 
 def build_service_detail_keyboard(service_name):
@@ -673,16 +908,16 @@ def build_service_detail_keyboard(service_name):
     
     for cname, info in grouped.items():
         flag = info["flag"]
-        buttons.append([InlineKeyboardButton(make_bold_unicode(f"{flag} {cname.upper()}"), callback_data=f"manage_svc_country_view_{service_name}_{cname}", style="primary")])
+        buttons.append([ui_ibtn(make_bold_unicode(f"{flag} {cname.upper()}"), callback_data=f"manage_svc_country_view_{service_name}_{cname}", style="primary")])
         
     buttons.append([
-        InlineKeyboardButton(make_bold_unicode("➕ ADD RANGE"), callback_data=f"manage_svc_add_range_{service_name}", style="success"),
-        InlineKeyboardButton(make_bold_unicode("✏️ RENAME"), callback_data=f"manage_svc_rename_init_{service_name}", style="primary")
+        ui_ibtn(make_bold_unicode("➕ ADD RANGE"), callback_data=f"manage_svc_add_range_{service_name}", style="success"),
+        ui_ibtn(make_bold_unicode("✏️ RENAME"), callback_data=f"manage_svc_rename_init_{service_name}", style="primary")
     ])
     buttons.append([
-        InlineKeyboardButton(make_bold_unicode("🗑️ DELETE SERVICE"), callback_data=f"manage_svc_delete_init_{service_name}", style="danger")
+        ui_ibtn(make_bold_unicode("🗑️ DELETE SERVICE"), callback_data=f"manage_svc_delete_init_{service_name}", style="danger")
     ])
-    buttons.append([InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="manage_svc_back_to_list", style="danger")])
+    buttons.append([ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="manage_svc_back_to_list", style="danger")])
     return InlineKeyboardMarkup(buttons)
 
 def build_country_detail_keyboard(service_name, country_name):
@@ -697,16 +932,16 @@ def build_country_detail_keyboard(service_name, country_name):
     buttons = []
     for r_val in info["ranges"]:
         buttons.append([
-            InlineKeyboardButton(make_bold_unicode(f"❌ {r_val}"), callback_data=f"manage_svc_delete_range_{service_name}_{country_name}_{r_val}", style="danger"),
-            InlineKeyboardButton(make_bold_unicode("✏️ EDIT"), callback_data=f"manage_svc_edit_range_init_{service_name}_{country_name}_{r_val}", style="primary")
+            ui_ibtn(make_bold_unicode(f"❌ {r_val}"), callback_data=f"manage_svc_delete_range_{service_name}_{country_name}_{r_val}", style="danger"),
+            ui_ibtn(make_bold_unicode("✏️ EDIT"), callback_data=f"manage_svc_edit_range_init_{service_name}_{country_name}_{r_val}", style="primary")
         ])
         
     buttons.append([
-        InlineKeyboardButton(make_bold_unicode("➕ ADD RANGE"), callback_data=f"manage_svc_add_range_{service_name}_{country_name}", style="success"),
-        InlineKeyboardButton(make_bold_unicode("✏️ RENAME COUNTRY"), callback_data=f"manage_svc_rename_country_init_{service_name}_{country_name}", style="primary")
+        ui_ibtn(make_bold_unicode("➕ ADD RANGE"), callback_data=f"manage_svc_add_range_{service_name}_{country_name}", style="success"),
+        ui_ibtn(make_bold_unicode("✏️ RENAME COUNTRY"), callback_data=f"manage_svc_rename_country_init_{service_name}_{country_name}", style="primary")
     ])
-    buttons.append([InlineKeyboardButton(make_bold_unicode("🗑️ DELETE COUNTRY"), callback_data=f"manage_svc_delete_country_confirm_{service_name}_{country_name}", style="danger")])
-    buttons.append([InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data=f"manage_svc_view_{service_name}", style="primary")])
+    buttons.append([ui_ibtn(make_bold_unicode("🗑️ DELETE COUNTRY"), callback_data=f"manage_svc_delete_country_confirm_{service_name}_{country_name}", style="danger")])
+    buttons.append([ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data=f"manage_svc_view_{service_name}", style="primary")])
     return InlineKeyboardMarkup(buttons)
 
 def get_admin_panel_text():
@@ -723,15 +958,15 @@ def get_admin_panel_text():
         total_otps += len(u.get("otps_received", []))
     
     text = (
-        "👑 <b>ADMIN CONTROL PANEL</b> 👑\n"
+        f"{pe('💎')} <b>ADMIN CONTROL PANEL</b> {pe('💎')}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "📊 <b>REAL-TIME DATABASE STATS</b>\n\n"
-        f"👥 <b>Total Users:</b> <code>{users}</code>\n"
-        f"📶 <b>Active Ranges:</b> <code>{total_ranges}</code>\n"
-        f"🔑 <b>Processed OTPs:</b> <code>{total_otps}</code>\n"
-        f"🚫 <b>Banned Accounts:</b> <code>{banned}</code>\n"
+        f"{pe('⭐️')} <b>REAL-TIME DATABASE STATS</b>\n\n"
+        f"🐺 <b>Total Users:</b> <code>{users}</code>\n"
+        f"🪐 <b>Active Ranges:</b> <code>{total_ranges}</code>\n"
+        f"🐍 <b>Processed OTPs:</b> <code>{total_otps}</code>\n"
+        f"💀 <b>Banned Accounts:</b> <code>{banned}</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "💎 <i>Mino X SMS Bot • Live & Operating</i>"
+        f"{pe('✨')} <i>PIPS OTP Bot • Live &amp; Operating</i> {pe('✨')}"
     )
     return text
 
@@ -933,7 +1168,7 @@ def get_global_system_stats():
 async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
     stats_data = load_stats()
@@ -965,13 +1200,13 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     if not top10:
         msg = (
-            "<b>🏆 TOP 10 OTP LEADERBOARD 🏆</b>\n"
+            f"{pe('🌟')} <b>TOP 10 OTP LEADERBOARD</b> {pe('🌟')}\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
-            "❌ আজ পর্যন্ত কেউ OTP পায়নি।\n"
+            f"{pe('💔')} আজ পর্যন্ত কেউ OTP পায়নি।\n"
         )
     else:
         msg = (
-            "<b>🏆 TOP 10 OTP RECEIVERS (TODAY) 🏆</b>\n"
+            f"{pe('🌟')} <b>TOP 10 OTP RECEIVERS (TODAY)</b> {pe('🌟')}\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
         )
         for idx, (uid_str, count, name) in enumerate(top10, 1):
@@ -983,10 +1218,10 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
                 medal = "🥉"
             else:
                 medal = f"{idx}️⃣"
-            msg += f"{medal} <b>{name}</b>\n   🔑 <code>{count}</code> OTPs\n\n"
+            msg += f"{medal} <b>{name}</b>\n   {pe('💎')} <code>{count}</code> <b>OTPs</b>\n\n"
         msg += (
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 <i>প্রতিদিন রাত ১২টায় রিসেট হয়</i>"
+            f"{pe('🌙')} <i>প্রতিদিন রাত ১২টায় রিসেট হয়</i>"
         )
 
     await update.message.reply_text(msg, parse_mode="HTML", reply_markup=main_keyboard(uid))
@@ -1000,7 +1235,7 @@ def _build_services_keyboard(services):
         ranges = svc.get("ranges", [])
         label  = f"🚀 {sid} ({len(ranges)})"
         
-        temp_btns.append(InlineKeyboardButton(label, callback_data=f"svc_{i}", style="primary"))
+        temp_btns.append(ui_ibtn(label, callback_data=f"svc_{i}", style="primary"))
         
     rows = [temp_btns[j:j+2] for j in range(0, len(temp_btns), 2)]
     return InlineKeyboardMarkup(rows)
@@ -1020,22 +1255,22 @@ def _build_countries_keyboard(ranges, service_idx):
         label = f"{country_display}"
         if label not in seen:
             seen[label] = i
-            btns.append(InlineKeyboardButton(label, callback_data=f"rng_{i}", style="primary"))
+            btns.append(ui_ibtn(label, callback_data=f"rng_{i}", style="primary"))
     rows = [btns[j:j+2] for j in range(0, len(btns), 2)]
-    rows.append([InlineKeyboardButton("◀️ BACK", callback_data="back_services", style="danger")])
+    rows.append([ui_ibtn("◀️ BACK", callback_data="back_services", style="danger")])
     return InlineKeyboardMarkup(rows)
 
 async def show_app_selection(update, context):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
     services = load_custom_services()
 
     if not services:
         await update.message.reply_text(
-            "⚠️ <b>দুঃখিত, এই মুহূর্তে কোনো সার্ভিস উপলব্ধ নেই।</b>\n⏳ অ্যাডমিন কর্তৃক সার্ভিস অ্যাড করার জন্য অপেক্ষা করুন।",
+            f"{pe('💔')} <b>দুঃখিত, এই মুহূর্তে কোনো সার্ভিস উপলব্ধ নেই।</b>\n⏳ অ্যাডমিন কর্তৃক সার্ভিস অ্যাড করার জন্য অপেক্ষা করুন।",
             parse_mode="HTML",
             reply_markup=main_keyboard(uid)
         )
@@ -1044,8 +1279,8 @@ async def show_app_selection(update, context):
     context.user_data["la_services"] = services
     keyboard = _build_services_keyboard(services)
     await update.message.reply_text(
-        "📞 <b>GET NUMBER</b>\n\n"
-        "<blockquote>✨ নিচ থেকে আপনার পছন্দের <b>Service</b> নির্বাচন করুন:</blockquote>",
+        f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
+        f"<blockquote>{pe('✨')} নিচ থেকে আপনার পছন্দের <b>Service</b> নির্বাচন করুন:</blockquote>",
         parse_mode="HTML",
         reply_markup=keyboard
     )
@@ -1143,24 +1378,28 @@ async def monitor_loop(app):
 
                         link_section = ""
                         if ext_link:
-                            link_section = f"<blockquote>🔗 <b>LINK:</b> <a href='{ext_link}'>{ext_link}</a></blockquote>\n"
+                            safe_link = html.escape(str(ext_link), quote=True)
+                            link_section = f"<blockquote>🔗 <b>LINK:</b> <a href='{safe_link}'>{safe_link}</a></blockquote>\n"
 
+                        safe_country = html.escape(str(country_name))
+                        safe_service = html.escape(str(service_name))
+                        safe_range = html.escape(str(num_range_info))
                         user_msg = (
-                            f"✅ <b>OTP RECEIVE SUCCESSFUL</b> ✅\n\n"
-                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {country_name}</code></blockquote>\n"
-                            f"<blockquote>📱 SERVICE: <code>{service_name}</code></blockquote>\n"
+                            f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
+                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
+                            f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
                             f"<blockquote>📞 NUMBER: <code>{full_number}</code></blockquote>\n"
                             f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
                             f"{link_section}\n"
                             f"<blockquote>📩 FULL SMS:\n<code>{safe_full_sms}</code></blockquote>\n\n"
-                            f"<b>💵 ADD BALANCE FOR {OTP_RATE:.2f} BDT</b>"
+                            f"<b>{pe('💎')} ADD BALANCE FOR {OTP_RATE:.2f} BDT</b>"
                         )
 
                         group_msg = (
-                            f"✅ <b>OTP RECEIVE SUCCESSFUL</b> ✅\n\n"
-                            f"<blockquote>📶 RANGE: <code>{num_range_info}</code></blockquote>\n"
-                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {country_name}</code></blockquote>\n"
-                            f"<blockquote>📱 SERVICE: <code>{service_name}</code></blockquote>\n"
+                            f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
+                            f"<blockquote>📶 RANGE: <code>{safe_range}</code></blockquote>\n"
+                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
+                            f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
                             f"<blockquote>📞 NUMBER: <code>{masked_number}</code></blockquote>\n"
                             f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
                             f"{link_section}\n"
@@ -1169,8 +1408,8 @@ async def monitor_loop(app):
 
                         group_buttons = InlineKeyboardMarkup([
                             [
-                                InlineKeyboardButton("‼️ PANEL", url="https://t.me/MinoXSupport0", style="primary"),
-                                InlineKeyboardButton("📢 CHANNEL", url="https://t.me/MinoXSupport0", style="primary")
+                                ui_ibtn("‼️ PANEL", url="https://t.me/MinoXSupport0", style="primary"),
+                                ui_ibtn("📢 CHANNEL", url="https://t.me/MinoXSupport0", style="primary")
                             ]
                         ])
 
@@ -1268,15 +1507,15 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
     uid = query.from_user.id
 
     if is_user_banned(uid):
-        await query.message.edit_text("🚫 YOU ARE BANNED 🚫")
+        await query.message.edit_text(BANNED_MSG)
         return
 
     # কাজ করে না কিন্তু ঠিকই কাজ করে সমস্যাটি সমাধানের জন্য তাৎক্ষণিক ইউজার ফিডব্যাক লোডিং
     try:
         await query.message.edit_text(
-            "⚡ <b>ALLOCATING YOUR NUMBER</b> ⚡\n"
+            f"{pe('🎲')} <b>ALLOCATING YOUR NUMBER</b> {pe('🎲')}\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🔍 <i>Searching active pool... Please wait.</i>",
+            f"{pe('🪐')} <i>Searching active pool... Please wait.</i>",
             parse_mode="HTML"
         )
     except Exception as e:
@@ -1297,12 +1536,12 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
     if not res or not res.get("number"):
         try:
             await query.message.edit_text(
-                "❌ <b>Number পাওয়া যায়নি।</b>\n\n"
-                "<blockquote>⚠️ এই range/country-তে এখন number নেই বা server busy।\n"
+                f"{pe('💔')} <b>Number পাওয়া যায়নি।</b>\n\n"
+                f"<blockquote>{pe('❗️')} এই range/country-তে এখন number নেই বা server busy।\n"
                 "অন্য কোনো সার্ভিস বা কান্ট্রি চেষ্টা করুন।</blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔙 BACK", callback_data="back_services", style="danger")
+                    ui_ibtn("🔙 BACK", callback_data="back_services", style="danger")
                 ]])
             )
         except:
@@ -1322,26 +1561,26 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
         sms_safe  = html.escape(str(res.get("sms") or ""))
         add_otp_received(uid)
         text = (
-            f"✅ <b>YOUR NUMBER</b> ✅\n\n"
+            f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
             f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(country_name)}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{successful_range}</code></blockquote>\n"
+            f"<blockquote>📶 RANGE: <code>{html.escape(str(successful_range))}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n"
             f"<blockquote>🔑 OTP: <code>{otp_safe}</code></blockquote>"
             + (f"\n<blockquote>📩 SMS: <code>{sms_safe}</code></blockquote>" if sms_safe else "")
-            + "\n\n<b>✅ OTP RECEIVED INSTANTLY!</b>"
+            + f"\n\n<b>{pe('🌟')} OTP RECEIVED INSTANTLY!</b>"
         )
     else:
         text = (
-            f"✅ <b>YOUR NUMBER</b> ✅\n\n"
+            f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
             f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(country_name)}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{successful_range}</code></blockquote>\n"
+            f"<blockquote>📶 RANGE: <code>{html.escape(str(successful_range))}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n\n"
-            f"<b>📩 SMS STATUS: ⏳ WAITING...</b>"
+            f"<b>{pe('🌙')} SMS STATUS: ⏳ WAITING...</b>"
         )
 
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-        [InlineKeyboardButton("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+        [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
+        [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
     ])
     try:
         await query.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
@@ -1368,20 +1607,20 @@ async def process_auto_number(update, context, range_text):
     chat_id = update.effective_chat.id
 
     if is_user_banned(uid):
-        await context.bot.send_message(chat_id=chat_id, text="🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await context.bot.send_message(chat_id=chat_id, text=BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    status_msg = await context.bot.send_message(chat_id=chat_id, text="🔍 SEARCHING...")
+    status_msg = await context.bot.send_message(chat_id=chat_id, text=f"{pe('🪐')} <b>SEARCHING...</b>")
 
     try:
         res = await fetch_number_async(range_text)
         if not res:
-            await status_msg.edit_text("❌ NO NUMBERS FOUND. TRY A VALID RANGE.")
+            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
             return
 
         generated_num = normalize_number(res["number"]) if res else None
         if not generated_num:
-            await status_msg.edit_text("❌ NO NUMBERS FOUND. TRY A VALID RANGE.")
+            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
             return
 
         add_number_taken(uid, 1)
@@ -1396,32 +1635,32 @@ async def process_auto_number(update, context, range_text):
             instant_sms = html.escape(str(res.get("sms") or ""))
             add_otp_received(uid)
             final_text = (
-                f"✅ <b>YOUR NUMBER DETAILS</b> ✅\n\n"
-                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {country_name}</code></blockquote>\n"
-                f"<blockquote>📶 RANGE: <code>{range_text}</code></blockquote>\n\n"
+                f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
+                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
+                f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
                 f"<blockquote>📞 NUMBER: <code>+{generated_num}</code></blockquote>\n\n"
                 f"<blockquote>🔑 OTP: <code>{instant_otp}</code></blockquote>\n"
                 + (f"<blockquote>📩 SMS: <code>{instant_sms}</code></blockquote>\n" if instant_sms else "")
-                + f"\n<b>✅ OTP RECEIVED INSTANTLY!</b>"
+                + f"\n<b>{pe('🌟')} OTP RECEIVED INSTANTLY!</b>"
             )
         else:
             final_text = (
-                f"✅ <b>YOUR NUMBER DETAILS</b> ✅\n\n"
-                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {country_name}</code></blockquote>\n"
-                f"<blockquote>📶 RANGE: <code>{range_text}</code></blockquote>\n\n"
+                f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
+                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
+                f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
                 f"<blockquote>📞 NUMBER: <code>+{generated_num}</code></blockquote>\n\n"
-                f"<b>📩 SMS STATUS: ⏳ WAITING...</b>"
+                f"<b>{pe('🌙')} SMS STATUS: ⏳ WAITING...</b>"
             )
 
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-            [InlineKeyboardButton("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+            [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
+            [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
         ])
         await status_msg.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
 
     except Exception as e:
         print(f"Auto Number Error: {e}")
-        await status_msg.edit_text(f"❌ Error: {str(e)}")
+        await status_msg.edit_text(f"{pe('❌')} <b>Error:</b> <code>{html.escape(str(e))}</code>")
 
 # ==================== USER PANEL — PROCESS NUMBERS ====================
 
@@ -1434,10 +1673,10 @@ async def process_numbers(update_or_query, context, range_text, count):
         chat_id = update_or_query.effective_chat.id
 
     if is_user_banned(uid):
-        await context.bot.send_message(chat_id=chat_id, text="🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await context.bot.send_message(chat_id=chat_id, text=BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    status_msg = await context.bot.send_message(chat_id=chat_id, text="🔍 SEARCHING . . .")
+    status_msg = await context.bot.send_message(chat_id=chat_id, text=f"{pe('🪐')} <b>SEARCHING . . .</b>")
 
     try:
         add_number_taken(uid, count)
@@ -1448,7 +1687,7 @@ async def process_numbers(update_or_query, context, range_text, count):
         valid_results = [r for r in results if r and r.get("number")]
 
         if not valid_results:
-            await status_msg.edit_text("❌ NO NUMBERS FOUND. TRY A VALID RANGE.")
+            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
             return
 
         num_entries = []
@@ -1465,7 +1704,7 @@ async def process_numbers(update_or_query, context, range_text, count):
                 })
 
         if not num_entries:
-            await status_msg.edit_text("❌ NO NUMBERS FOUND. TRY A VALID RANGE.")
+            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
             return
 
         country_flag, country_name = get_country_info(num_entries[0]["num"])
@@ -1491,23 +1730,23 @@ async def process_numbers(update_or_query, context, range_text, count):
         sms_status = "✅ OTP RECEIVED INSTANTLY!" if any_instant else "📩 SMS STATUS: ⏳ WAITING..."
 
         final_text = (
-            f"✅ <b>YOUR NUMBER DETAILS</b> ✅\n\n"
-            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {country_name}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{range_text}</code></blockquote>\n\n"
+            f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
+            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
+            f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
             f"{num_list_text}\n\n"
-            f"<b>{sms_status}</b>"
+            f"<b>{pe('🌟') if any_instant else pe('🌙')} {html.escape(sms_status)}</b>"
         )
 
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-            [InlineKeyboardButton("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
+            [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
+            [ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")]
         ])
 
         await status_msg.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
 
     except Exception as e:
         print(f"Process Number Error: {e}")
-        await status_msg.edit_text(f"❌ System Error: {str(e)}")
+        await status_msg.edit_text(f"{pe('❌')} <b>System Error:</b> <code>{html.escape(str(e))}</code>")
 
 # ==================== REFER AND EARN SECTION ====================
 
@@ -1515,7 +1754,7 @@ async def refer_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
 
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
     user_data = get_user(uid)
@@ -1526,14 +1765,14 @@ async def refer_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     total_reward = float(successful_refers) * REFERRAL_PRICE
 
     refer_msg = (
-        f"🎁 <b>REFER AND EARN SYSTEM</b> 🎁\n\n"
-        f"<blockquote>🚀 INVITE FRIENDS &amp; EARN {int(REFERRAL_PRICE)} BDT EACH! 💸</blockquote>\n\n"
+        f"{pe('💕')} <b>REFER AND EARN SYSTEM</b> {pe('💕')}\n\n"
+        f"<blockquote>{pe('💗')} INVITE FRIENDS &amp; EARN {int(REFERRAL_PRICE)} BDT EACH! {pe('💗')}</blockquote>\n\n"
         f"<b>🔗 YOUR REFERRAL LINK:</b>\n"
         f"<blockquote><code>{referral_link}</code></blockquote>\n\n"
-        f"<b>📊 YOUR STATS:</b>\n"
-        f"<blockquote>👥 TOTAL REFERS: {successful_refers}\n"
-        f"💰 TOTAL EARNED: {format_balance(total_reward)} BDT</blockquote>\n\n"
-        f"✨ <b>SHARE LINK &amp; EARN MONEY!</b> ✨"
+        f"<b>{pe('🎀')} YOUR STATS:</b>\n"
+        f"<blockquote>🐺 TOTAL REFERS: {successful_refers}\n"
+        f"💎 TOTAL EARNED: {format_balance(total_reward)} BDT</blockquote>\n\n"
+        f"{pe('✨')} <b>SHARE LINK &amp; EARN MONEY!</b> {pe('✨')}"
     )
 
     await update.message.reply_text(
@@ -1541,7 +1780,7 @@ async def refer_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
         disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("👥 YOUR REFERRAL", callback_data=f"my_ref_{uid}", style="primary")
+            ui_ibtn("👥 YOUR REFERRAL", callback_data=f"my_ref_{uid}", style="primary")
         ]])
     )
 
@@ -1553,7 +1792,7 @@ async def withdraw_method_selected(update: Update, context: ContextTypes.DEFAULT
 
     if text == "❌ CANCEL":
         context.user_data["withdraw_mode"] = None
-        await update.message.reply_text("❌ WITHDRAW CANCELLED", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(f"{pe('❌')} <b>WITHDRAW CANCELLED</b>", reply_markup=main_keyboard(uid))
         return
 
     method_map = {"📱 BKASH": "BKASH", "💵 NAGAD": "NAGAD", "🚀 ROCKET": "ROCKET", "🏦 BINANCE": "BINANCE"}
@@ -1562,13 +1801,13 @@ async def withdraw_method_selected(update: Update, context: ContextTypes.DEFAULT
         context.user_data["withdraw_method"] = method_map[text]
         context.user_data["withdraw_mode"] = "amount"
         msg = (
-            f"<blockquote>💸 SEND YOUR AMOUNT!\n"
-            f"💵 TOTAL BALANCE: {format_balance(balance)} BDT</blockquote>\n\n"
-            f"<blockquote>📉 MINIMUM WITHDRAW {MIN_WITHDRAW} BDT</blockquote>"
+            f"{pe('💗')} <b>SEND YOUR AMOUNT!</b>\n"
+            f"<blockquote>💎 TOTAL BALANCE: {format_balance(balance)} BDT</blockquote>\n\n"
+            f"<blockquote>{pe('🌙')} MINIMUM WITHDRAW {MIN_WITHDRAW} BDT</blockquote>"
         )
         await update.message.reply_text(msg, parse_mode="HTML", reply_markup=cancel_keyboard())
     else:
-        await update.message.reply_text("⚠️ PLEASE SELECT A VALID PAYMENT METHOD!", reply_markup=withdraw_method_keyboard())
+        await update.message.reply_text(f"{pe('❗️')} <b>PLEASE SELECT A VALID PAYMENT METHOD!</b>", reply_markup=withdraw_method_keyboard())
 
 async def withdraw_amount_received(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
@@ -1576,27 +1815,27 @@ async def withdraw_amount_received(update: Update, context: ContextTypes.DEFAULT
 
     if text == "❌ CANCEL":
         context.user_data["withdraw_mode"] = None
-        await update.message.reply_text("❌ WITHDRAW CANCELLED", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(f"{pe('❌')} <b>WITHDRAW CANCELLED</b>", reply_markup=main_keyboard(uid))
         return
 
     try:
         amount = float(text)
     except:
-        await update.message.reply_text("⚠️ PLEASE SEND A VALID AMOUNT!", reply_markup=cancel_keyboard())
+        await update.message.reply_text(f"{pe('❗️')} <b>PLEASE SEND A VALID AMOUNT!</b>", reply_markup=cancel_keyboard())
         return
 
     balance = get_user(uid)['balance']
     if amount < MIN_WITHDRAW or amount > MAX_WITHDRAW:
-        await update.message.reply_text(f"📉 MIN: {MIN_WITHDRAW} BDT | MAX: {MAX_WITHDRAW} BDT", reply_markup=cancel_keyboard())
+        await update.message.reply_text(f"{pe('❗️')} <b>MIN:</b> {MIN_WITHDRAW} BDT | <b>MAX:</b> {MAX_WITHDRAW} BDT", reply_markup=cancel_keyboard())
         return
     if amount > balance:
-        await update.message.reply_text("🚫 INSUFFICIENT BALANCE!", reply_markup=cancel_keyboard())
+        await update.message.reply_text(f"{pe('💔')} <b>INSUFFICIENT BALANCE!</b>", reply_markup=cancel_keyboard())
         return
 
     context.user_data["withdraw_amount"] = amount
     context.user_data["withdraw_mode"] = "number"
     await update.message.reply_text(
-        "📞 PLEASE SEND YOUR PAYMENT NUMBER!\n\n<blockquote>🔢 EXAMPLE: 017XXXXXXXX</blockquote>",
+        f"{pe('🎲')} <b>PLEASE SEND YOUR PAYMENT NUMBER!</b>\n\n<blockquote>🔢 EXAMPLE: 017XXXXXXXX</blockquote>",
         parse_mode="HTML", reply_markup=cancel_keyboard()
     )
 
@@ -1606,11 +1845,11 @@ async def withdraw_number_received(update: Update, context: ContextTypes.DEFAULT
 
     if text == "❌ CANCEL":
         context.user_data["withdraw_mode"] = None
-        await update.message.reply_text("❌ WITHDRAW CANCELLED", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(f"{pe('❌')} <b>WITHDRAW CANCELLED</b>", reply_markup=main_keyboard(uid))
         return
 
     if not is_valid_bangladesh_number(text):
-        await update.message.reply_text("⚠️ PLEASE SEND VALID NUMBER! 017XXXXXXXX", reply_markup=cancel_keyboard())
+        await update.message.reply_text(f"{pe('❗️')} <b>PLEASE SEND VALID NUMBER! 017XXXXXXXX</b>", reply_markup=cancel_keyboard())
         return
 
     method = context.user_data.get("withdraw_method")
@@ -1624,16 +1863,16 @@ async def withdraw_number_received(update: Update, context: ContextTypes.DEFAULT
     }
 
     msg = (
-        "✨ <b>YOUR PAYMENT DETAILS!</b> ✨\n\n"
-        f"<blockquote>📝 METHOD: {method}\n"
-        f"📞 NUMBER: {payment_number}\n\n"
+        f"{pe('🎀')} <b>YOUR PAYMENT DETAILS!</b> {pe('🎀')}\n\n"
+        f"<blockquote>📝 METHOD: {html.escape(str(method))}\n"
+        f"📞 NUMBER: {html.escape(str(payment_number))}\n\n"
         f"✅ CORRECT → CONFIRM\n❌ WRONG → CANCEL</blockquote>"
     )
     await update.message.reply_text(
         msg, parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("❌ CANCEL", callback_data="withdraw_cancel", style="danger"),
-            InlineKeyboardButton("✅ CONFIRM", callback_data="withdraw_confirm", style="success")
+            ui_ibtn("❌ CANCEL", callback_data="withdraw_cancel", style="danger"),
+            ui_ibtn("✅ CONFIRM", callback_data="withdraw_confirm", style="success")
         ]])
     )
 
@@ -1644,7 +1883,7 @@ async def process_withdraw_confirm(update: Update, context: ContextTypes.DEFAULT
 
     temp_data = context.user_data.get("temp_withdraw")
     if not temp_data:
-        await query.message.reply_text("⚠️ SESSION EXPIRED.", reply_markup=main_keyboard(uid))
+        await query.message.reply_text(f"{pe('❗️')} <b>SESSION EXPIRED.</b>", reply_markup=main_keyboard(uid))
         return
 
     method = temp_data["method"]
@@ -1662,26 +1901,26 @@ async def process_withdraw_confirm(update: Update, context: ContextTypes.DEFAULT
     save_withdraw_requests(wr)
 
     await query.message.edit_text(
-        f"✅ <b>WITHDRAWAL REQUEST SUBMITTED</b> ✅\n\n"
-        f"<blockquote>📝 METHOD: <code>{method}</code>\n"
-        f"📞 NUMBER: <code>{payment_number}</code>\n"
-        f"💰 AMOUNT: <code>{format_balance(amount)} BDT</code>\n"
+        f"{pe('✨')} <b>WITHDRAWAL REQUEST SUBMITTED</b> {pe('✨')}\n\n"
+        f"<blockquote>📝 METHOD: <code>{html.escape(str(method))}</code>\n"
+        f"📞 NUMBER: <code>{html.escape(str(payment_number))}</code>\n"
+        f"💎 AMOUNT: <code>{format_balance(amount)} BDT</code>\n"
         f"🆔 ID: <code>{payment_id}</code></blockquote>",
         parse_mode="HTML"
     )
-    await context.bot.send_message(uid, "🎉 <b>WITHDRAW REQUEST SUBMITTED!</b>", parse_mode="HTML", reply_markup=main_keyboard(uid))
+    await context.bot.send_message(uid, f"{pe('🌟')} <b>WITHDRAW REQUEST SUBMITTED!</b>", parse_mode="HTML", reply_markup=main_keyboard(uid))
 
     admin_msg = (
-        f"✅ <b>NEW WITHDRAWAL REQUEST</b>\n\n"
-        f"<blockquote>🆔 USER: <code>{uid}</code>\n"
-        f"📝 METHOD: <code>{method}</code>\n"
-        f"📞 NUMBER: <code>{payment_number}</code>\n"
-        f"💰 AMOUNT: <code>{format_balance(amount)} BDT</code>\n"
+        f"{pe('⭐️')} <b>NEW WITHDRAWAL REQUEST</b> {pe('⭐️')}\n\n"
+        f"<blockquote>👼 USER: <code>{uid}</code>\n"
+        f"📝 METHOD: <code>{html.escape(str(method))}</code>\n"
+        f"📞 NUMBER: <code>{html.escape(str(payment_number))}</code>\n"
+        f"💎 AMOUNT: <code>{format_balance(amount)} BDT</code>\n"
         f"🆔 ID: <code>{payment_id}</code></blockquote>"
     )
     admin_kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("❌ REJECT", callback_data=f"admin_reject_{payment_id}", style="danger"),
-        InlineKeyboardButton("✅ APPROVE", callback_data=f"admin_approve_{payment_id}", style="success")
+        ui_ibtn("❌ REJECT", callback_data=f"admin_reject_{payment_id}", style="danger"),
+        ui_ibtn("✅ APPROVE", callback_data=f"admin_approve_{payment_id}", style="success")
     ]])
     for admin_id in ADMINS:
         try:
@@ -1698,8 +1937,8 @@ async def process_withdraw_cancel(update: Update, context: ContextTypes.DEFAULT_
     await query.answer()
     context.user_data["temp_withdraw"] = None
     context.user_data["withdraw_mode"] = None
-    await query.message.edit_text("❌ WITHDRAW CANCELLED")
-    await context.bot.send_message(uid, "🔹 PLEASE USE THE BUTTONS BELOW:", reply_markup=main_keyboard(uid))
+    await query.message.edit_text(f"{pe('❌')} <b>WITHDRAW CANCELLED</b>")
+    await context.bot.send_message(uid, PLEASE_USE_BUTTONS_MSG, reply_markup=main_keyboard(uid))
 
 # ==================== ADMIN PANEL - WITHDRAW APPROVAL ====================
 
@@ -1708,7 +1947,7 @@ async def admin_approve_withdraw(update, context, payment_id):
     await query.answer()
     wr = load_withdraw_requests()
     if payment_id not in wr:
-        await query.message.reply_text("⚠️ REQUEST NOT FOUND!")
+        await query.message.reply_text(f"{pe('❗️')} <b>REQUEST NOT FOUND!</b>")
         return
     rd = wr[payment_id]
     uid = rd["user_id"]
@@ -1721,22 +1960,22 @@ async def admin_approve_withdraw(update, context, payment_id):
     try:
         await context.bot.send_message(
             uid,
-            f"🎉 <b>WITHDRAWAL APPROVED!</b>\n\n"
-            f"<blockquote>📝 METHOD: <code>{method}</code>\n"
-            f"📞 NUMBER: <code>{payment_number}</code>\n"
-            f"💰 AMOUNT: <code>{format_balance(amount)} BDT</code></blockquote>",
+            f"{pe('🌟')} <b>WITHDRAWAL APPROVED!</b> {pe('🌟')}\n\n"
+            f"<blockquote>📝 METHOD: <code>{html.escape(str(method))}</code>\n"
+            f"📞 NUMBER: <code>{html.escape(str(payment_number))}</code>\n"
+            f"💎 AMOUNT: <code>{format_balance(amount)} BDT</code></blockquote>",
             parse_mode="HTML"
         )
     except:
         pass
-    await query.message.edit_text(f"✅ APPROVED | User: {uid} | Amount: {format_balance(amount)} BDT")
+    await query.message.edit_text(f"{pe('✨')} <b>APPROVED</b> | User: <code>{uid}</code> | Amount: <code>{format_balance(amount)} BDT</code>")
 
 async def admin_reject_withdraw(update, context, payment_id):
     query = update.callback_query
     await query.answer()
     wr = load_withdraw_requests()
     if payment_id not in wr:
-        await query.message.reply_text("⚠️ REQUEST NOT FOUND!")
+        await query.message.reply_text(f"{pe('❗️')} <b>REQUEST NOT FOUND!</b>")
         return
     rd = wr[payment_id]
     uid = rd["user_id"]
@@ -1745,61 +1984,62 @@ async def admin_reject_withdraw(update, context, payment_id):
     save_withdraw_requests(wr)
 
     try:
-        await context.bot.send_message(uid, "❌ **WITHDRAWAL REQUEST REJECTED**\n\nContact admin for more info.", parse_mode="Markdown")
+        await context.bot.send_message(uid, f"{pe('💀')} <b>WITHDRAWAL REQUEST REJECTED</b> {pe('💀')}\n\nContact admin for more info.", parse_mode="HTML")
     except:
         pass
-    await query.message.edit_text(f"❌ REJECTED | User: {uid} | Amount: {format_balance(amount)} BDT")
+    await query.message.edit_text(f"{pe('💀')} <b>REJECTED</b> | User: <code>{uid}</code> | Amount: <code>{format_balance(amount)} BDT</code>")
 
 # ==================== ADMIN PANEL - BAN/UNBAN & BALANCE ====================
 
 async def process_add_balance_user(update, context):
     uid_to_add = update.message.text.strip()
     if not uid_to_add.isdigit():
-        await update.message.reply_text("❌ INVALID USER ID!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID USER ID!</b>")
         return
     uid_to_add_int = int(uid_to_add)
     if not user_exists(uid_to_add_int):
-        await update.message.reply_text("❌ USER NOT FOUND!")
+        await update.message.reply_text(f"{pe('❌')} <b>USER NOT FOUND!</b>")
         context.user_data["add_balance_mode"] = False
         return
     context.user_data["pending_add_user"] = uid_to_add_int
-    await update.message.reply_text("💵 SEND AMOUNT TO ADD:")
+    await update.message.reply_text(f"{pe('💎')} <b>SEND AMOUNT TO ADD:</b>")
 
 async def process_remove_balance_user(update, context):
     uid_to_remove = update.message.text.strip()
     if not uid_to_remove.isdigit():
-        await update.message.reply_text("❌ INVALID USER ID!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID USER ID!</b>")
         return
     uid_to_remove_int = int(uid_to_remove)
     if not user_exists(uid_to_remove_int):
-        await update.message.reply_text("❌ USER NOT FOUND!")
+        await update.message.reply_text(f"{pe('❌')} <b>USER NOT FOUND!</b>")
         context.user_data["remove_balance_mode"] = False
         return
     context.user_data["pending_remove_user"] = uid_to_remove_int
-    await update.message.reply_text("💸 SEND AMOUNT TO REMOVE:")
+    await update.message.reply_text(f"{pe('💗')} <b>SEND AMOUNT TO REMOVE:</b>")
 
 async def process_add_balance_amount(update, context):
     try:
         amount = float(update.message.text.strip())
         if amount <= 0: raise ValueError
     except:
-        await update.message.reply_text("❌ INVALID AMOUNT!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID AMOUNT!</b>")
         return
     uid = context.user_data.get("pending_add_user")
     if not uid:
         context.user_data["add_balance_mode"] = False
-        await update.message.reply_text("⚠️ SESSION EXPIRED.")
+        await update.message.reply_text(f"{pe('❗️')} <b>SESSION EXPIRED.</b>")
         return
     old_balance = get_user(uid).get("balance", 0)
     new_balance = await update_db_balance(uid, amount)
     await update.message.reply_text(
-        f"✅ **ADD BALANCE SUCCESSFUL**\n🆔 USER: `{uid}`\n"
-        f"💰 ADDED: `{format_balance(amount)} BDT`\n"
-        f"📈 NEW BALANCE: `{format_balance(new_balance)} BDT`",
-        parse_mode="Markdown"
+        f"{pe('✨')} <b>ADD BALANCE SUCCESSFUL</b> {pe('✨')}\n"
+        f"🆔 USER: <code>{uid}</code>\n"
+        f"💎 ADDED: <code>{format_balance(amount)} BDT</code>\n"
+        f"⭐️ NEW BALANCE: <code>{format_balance(new_balance)} BDT</code>",
+        parse_mode="HTML"
     )
     try:
-        await context.bot.send_message(uid, f"🎉 ADMIN ADDED `{format_balance(amount)} BDT` TO YOUR ACCOUNT!\n💵 NEW BALANCE: `{format_balance(new_balance)} BDT`", parse_mode="Markdown")
+        await context.bot.send_message(uid, f"{pe('💗')} <b>ADMIN ADDED</b> <code>{format_balance(amount)} BDT</code> <b>TO YOUR ACCOUNT!</b>\n💎 <b>NEW BALANCE:</b> <code>{format_balance(new_balance)} BDT</code>", parse_mode="HTML")
     except:
         pass
     context.user_data["add_balance_mode"] = False
@@ -1810,28 +2050,29 @@ async def process_remove_balance_amount(update, context):
         amount = float(update.message.text.strip())
         if amount <= 0: raise ValueError
     except:
-        await update.message.reply_text("❌ INVALID AMOUNT!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID AMOUNT!</b>")
         return
     uid = context.user_data.get("pending_remove_user")
     if not uid:
         context.user_data["remove_balance_mode"] = False
-        await update.message.reply_text("⚠️ SESSION EXPIRED.")
+        await update.message.reply_text(f"{pe('❗️')} <b>SESSION EXPIRED.</b>")
         return
     old_balance = get_user(uid).get("balance", 0)
     if amount > old_balance:
-        await update.message.reply_text(f"❌ INSUFFICIENT BALANCE! Current: {format_balance(old_balance)} BDT")
+        await update.message.reply_text(f"{pe('💔')} <b>INSUFFICIENT BALANCE!</b> Current: <code>{format_balance(old_balance)} BDT</code>")
         context.user_data["remove_balance_mode"] = False
         context.user_data["pending_remove_user"] = None
         return
     new_balance = await update_db_balance(uid, -amount)
     await update.message.reply_text(
-        f"✅ **REMOVE BALANCE SUCCESSFUL**\n🆔 USER: `{uid}`\n"
-        f"💸 REMOVED: `{format_balance(amount)} BDT`\n"
-        f"📉 NEW BALANCE: `{format_balance(new_balance)} BDT`",
-        parse_mode="Markdown"
+        f"{pe('⭐️')} <b>REMOVE BALANCE SUCCESSFUL</b> {pe('⭐️')}\n"
+        f"🆔 USER: <code>{uid}</code>\n"
+        f"💗 REMOVED: <code>{format_balance(amount)} BDT</code>\n"
+        f"💎 NEW BALANCE: <code>{format_balance(new_balance)} BDT</code>",
+        parse_mode="HTML"
     )
     try:
-        await context.bot.send_message(uid, f"⚠️ ADMIN REMOVED `{format_balance(amount)} BDT` FROM YOUR ACCOUNT!\n💵 NEW BALANCE: `{format_balance(new_balance)} BDT`", parse_mode="Markdown")
+        await context.bot.send_message(uid, f"{pe('❗️')} <b>ADMIN REMOVED</b> <code>{format_balance(amount)} BDT</code> <b>FROM YOUR ACCOUNT!</b>\n💎 <b>NEW BALANCE:</b> <code>{format_balance(new_balance)} BDT</code>", parse_mode="HTML")
     except:
         pass
     context.user_data["remove_balance_mode"] = False
@@ -1840,41 +2081,41 @@ async def process_remove_balance_amount(update, context):
 async def process_ban_user(update, context):
     uid_to_ban = update.message.text.strip()
     if not uid_to_ban.isdigit():
-        await update.message.reply_text("❌ INVALID USER ID!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID USER ID!</b>")
         return
     uid_to_ban_int = int(uid_to_ban)
     if not user_exists(uid_to_ban_int):
-        await update.message.reply_text("❌ USER NOT FOUND!")
+        await update.message.reply_text(f"{pe('❌')} <b>USER NOT FOUND!</b>")
         context.user_data["admin_ban_mode"] = False
         return
     if is_user_banned(uid_to_ban_int):
-        await update.message.reply_text("⚠️ USER IS ALREADY BANNED!")
+        await update.message.reply_text(f"{pe('❗️')} <b>USER IS ALREADY BANNED!</b>")
         context.user_data["admin_ban_mode"] = False
         return
     ban_user(uid_to_ban_int)
     try:
-        await context.bot.send_message(uid_to_ban_int, "🚫 **YOU HAVE BEEN BANNED**\n📞 Contact support.", parse_mode="Markdown")
+        await context.bot.send_message(uid_to_ban_int, f"{pe('💀')} <b>YOU HAVE BEEN BANNED</b> {pe('💀')}\n📞 Contact support.", parse_mode="HTML")
     except:
         pass
-    await update.message.reply_text(f"✅ USER `{uid_to_ban}` BANNED!", parse_mode="Markdown")
+    await update.message.reply_text(f"{pe('💀')} USER <code>{uid_to_ban}</code> <b>BANNED!</b>", parse_mode="HTML")
     context.user_data["admin_ban_mode"] = False
 
 async def process_unban_user(update, context):
     uid_to_unban = update.message.text.strip()
     if not uid_to_unban.isdigit():
-        await update.message.reply_text("❌ INVALID USER ID!")
+        await update.message.reply_text(f"{pe('❌')} <b>INVALID USER ID!</b>")
         return
     uid_to_unban_int = int(uid_to_unban)
     if not is_user_banned(uid_to_unban_int):
-        await update.message.reply_text("⚠️ THIS USER IS NOT BANNED!")
+        await update.message.reply_text(f"{pe('❗️')} <b>THIS USER IS NOT BANNED!</b>")
         context.user_data["admin_unban_mode"] = False
         return
     unban_user(uid_to_unban_int)
     try:
-        await context.bot.send_message(uid_to_unban_int, "✅ **YOU HAVE BEEN UNBANNED!** Use /start", parse_mode="Markdown")
+        await context.bot.send_message(uid_to_unban_int, f"{pe('✨')} <b>YOU HAVE BEEN UNBANNED!</b> Use /start", parse_mode="HTML")
     except:
         pass
-    await update.message.reply_text(f"✅ USER `{uid_to_unban}` UNBANNED!", parse_mode="Markdown")
+    await update.message.reply_text(f"{pe('✨')} USER <code>{uid_to_unban}</code> <b>UNBANNED!</b>", parse_mode="HTML")
     context.user_data["admin_unban_mode"] = False
 
 # ==================== MESSAGE HANDLER SECTION ====================
@@ -1912,18 +2153,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             custom_svcs = load_custom_services()
             exists = any(s.get("sid", "").upper() == svc_name for s in custom_svcs)
             if exists:
-                await update.message.reply_text(f"❌ **Service '{svc_name}' already exists!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('❌')} <b>Service '{html.escape(svc_name)}' already exists!</b>", parse_mode="HTML")
             else:
                 custom_svcs.append({"sid": svc_name, "ranges": []})
                 save_custom_services(custom_svcs)
-                await update.message.reply_text(f"✅ **Service '{svc_name}' added successfully!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('✨')} <b>Service '{html.escape(svc_name)}' added successfully!</b>", parse_mode="HTML")
             
             context.user_data["admin_state"] = None
             kb = build_manage_services_inline_keyboard()
             await update.message.reply_text(
-                "⚙️ MANAGE SERVICES\n"
+                f"{pe('🐍')} <b>MANAGE SERVICES</b>\n"
                 "───────────────────\n"
-                "SELECT A SERVICE:",
+                f"{pe('⭐️')} <b>SELECT A SERVICE:</b>",
                 reply_markup=kb
             )
             return
@@ -1940,15 +2181,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     break
             save_custom_services(custom_svcs)
             
-            await update.message.reply_text(f"✅ **Service renamed from '{old_name}' to '{new_name}' successfully!**", parse_mode="Markdown")
+            await update.message.reply_text(f"{pe('✨')} <b>Service renamed from '{html.escape(old_name)}' to '{html.escape(new_name)}' successfully!</b>", parse_mode="HTML")
             context.user_data["admin_state"] = None
             context.user_data["temp_target_service"] = None
             
             kb = build_manage_services_inline_keyboard()
             await update.message.reply_text(
-                "⚙️ MANAGE SERVICES\n"
+                f"{pe('🐍')} <b>MANAGE SERVICES</b>\n"
                 "───────────────────\n"
-                "SELECT A SERVICE:",
+                f"{pe('⭐️')} <b>SELECT A SERVICE:</b>",
                 reply_markup=kb
             )
             return
@@ -1963,13 +2204,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             target_svc = next((s for s in custom_svcs if s.get("sid", "").upper() == svc_name.upper()), None)
             
             if not target_svc:
-                await update.message.reply_text("❌ Service not found!")
+                await update.message.reply_text(f"{pe('❌')} <b>Service not found!</b>")
                 context.user_data["admin_state"] = None
                 return
                 
             dup = any(r.get("range", "").upper() == range_val for r in target_svc.get("ranges", []))
             if dup:
-                await update.message.reply_text(f"❌ **Range '{range_val}' already exists under '{svc_name}'!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('❌')} <b>Range '{html.escape(range_val)}' already exists under '{html.escape(svc_name)}'!</b>", parse_mode="HTML")
             else:
                 prefix = re.sub(r'[xX]+$', '', range_val).strip()
                 prefix_clean = re.sub(r'\D', '', prefix)
@@ -1985,7 +2226,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "country": f"{flag} {cname}"
                 })
                 save_custom_services(custom_svcs)
-                await update.message.reply_text(f"✅ **Range '{range_val}' ({flag} {cname}) added to '{svc_name}' successfully!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('✨')} <b>Range '{html.escape(range_val)}' ({html.escape(flag)} {html.escape(cname)}) added to '{html.escape(svc_name)}' successfully!</b>", parse_mode="HTML")
                 
             context.user_data["admin_state"] = None
             context.user_data["temp_target_service"] = None
@@ -1994,9 +2235,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             kb = build_country_detail_keyboard(svc_name, cname)
             if kb:
                 await update.message.reply_text(
-                    f"RANGES → {svc_name.upper()} → {cname.upper()}\n"
+                    f"{pe('🐍')} <b>RANGES</b> → {html.escape(svc_name.upper())} → {html.escape(cname.upper())}\n"
                     f"───────────────────\n"
-                    f"TAP TO DELETE / EDIT:",
+                    f"{pe('⭐️')} <b>TAP TO DELETE / EDIT:</b>",
                     reply_markup=kb
                 )
             return
@@ -2021,7 +2262,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         r["country"] = f"{flag} {new_country_name}"
                 
                 save_custom_services(custom_svcs)
-                await update.message.reply_text(f"✅ **Country renamed from '{old_country_name}' to '{new_country_name}' successfully!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('✨')} <b>Country renamed from '{html.escape(old_country_name)}' to '{html.escape(new_country_name)}' successfully!</b>", parse_mode="HTML")
                 
             context.user_data["admin_state"] = None
             context.user_data["temp_target_service"] = None
@@ -2030,9 +2271,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             kb = build_country_detail_keyboard(svc_name, new_country_name)
             if kb:
                 await update.message.reply_text(
-                    f"RANGES → {svc_name.upper()} → {new_country_name.upper()}\n"
+                    f"{pe('🐍')} <b>RANGES</b> → {html.escape(svc_name.upper())} → {html.escape(new_country_name.upper())}\n"
                     f"───────────────────\n"
-                    f"TAP TO DELETE / EDIT:",
+                    f"{pe('⭐️')} <b>TAP TO DELETE / EDIT:</b>",
                     reply_markup=kb
                 )
             return
@@ -2058,7 +2299,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         break
                 
                 save_custom_services(custom_svcs)
-                await update.message.reply_text(f"✅ **Range edited from '{old_range}' to '{new_range}' successfully!**", parse_mode="Markdown")
+                await update.message.reply_text(f"{pe('✨')} <b>Range edited from '{html.escape(old_range)}' to '{html.escape(new_range)}' successfully!</b>", parse_mode="HTML")
                 
             context.user_data["admin_state"] = None
             context.user_data["temp_target_service"] = None
@@ -2068,9 +2309,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             kb = build_country_detail_keyboard(svc_name, country_name)
             if kb:
                 await update.message.reply_text(
-                    f"RANGES → {svc_name.upper()} → {country_name.upper()}\n"
+                    f"{pe('🐍')} <b>RANGES</b> → {html.escape(svc_name.upper())} → {html.escape(country_name.upper())}\n"
                     f"───────────────────\n"
-                    f"TAP TO DELETE / EDIT:",
+                    f"{pe('⭐️')} <b>TAP TO DELETE / EDIT:</b>",
                     reply_markup=kb
                 )
             return
@@ -2110,34 +2351,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("mode") == "input_user_id" and is_admin(uid):
         target_uid = text.strip()
         if not target_uid.isdigit():
-            await update.message.reply_text("❌ INVALID ID!")
+            await update.message.reply_text(f"{pe('❌')} <b>INVALID ID!</b>")
             return
         context.user_data["mode"] = None
         stats = get_user_stats(target_uid)
         msg = (
-            f"👤 <b>USER STATUS</b> — <code>{target_uid}</code>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"✨ TODAY: 📱 {stats['today_numbers']} | 🔑 {stats['today_otps']}\n"
-            f"🔥 7 DAYS: 📱 {stats['last7d_numbers']} | 🔑 {stats['last7d_otps']}\n"
-            f"🌐 ALL TIME: 📱 {stats['total_numbers']} | 🔑 {stats['total_otps']}"
+            f"{pe('🐺')} <b>USER STATUS</b> — <code>{target_uid}</code>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"{pe('✨')} <b>TODAY:</b> 📱 {stats['today_numbers']} | 🔑 {stats['today_otps']}\n"
+            f"{pe('🌟')} <b>7 DAYS:</b> 📱 {stats['last7d_numbers']} | 🔑 {stats['last7d_otps']}\n"
+            f"{pe('⭐️')} <b>ALL TIME:</b> 📱 {stats['total_numbers']} | 🔑 {stats['total_otps']}"
         )
         await update.message.reply_text(
             msg, parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton(make_bold_unicode("📂 CHECK ALL DATA"), callback_data=f"full_logs_{target_uid}", style="primary")],
-                [InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
+                [ui_ibtn(make_bold_unicode("📂 CHECK ALL DATA"), callback_data=f"full_logs_{target_uid}", style="primary")],
+                [ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_back_to_admin", style="danger")]
             ])
         )
         return
 
     # Ban check
     if not is_admin(uid) and is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
     # Cancel
     if text == "❌ CANCEL":
         context.user_data.clear()
-        await update.message.reply_text("❌ CANCELLED", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(f"{pe('❌')} <b>CANCELLED</b>", reply_markup=main_keyboard(uid))
         return
 
     # PROFILE বাটন ডিটেকশন (এখান থেকেই ব্যালেন্স এবং উইথড্র ইনলাইন বাটন হ্যান্ডেল করা হয়েছে)
@@ -2150,28 +2391,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         balance = user_data.get('balance', 0)
         
         profile_text = (
-            f"👤 <b>ACCOUNT PROFILE</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📝 <b>Name:</b> <code>{full_name}</code>\n"
+            f"{pe('😎')} <b>ACCOUNT PROFILE</b> {pe('😎')}\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"⭐️ <b>Name:</b> <code>{full_name}</code>\n"
             f"🆔 <b>Username:</b> <code>@{username}</code>\n"
-            f"🗝 <b>ID:</b> <code>{uid}</code>\n\n"
-            f"💰 <b>Current Balance:</b> <code>{format_balance(balance)} BDT</code>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 <b>ACTIVITY STATS:</b>\n\n"
-            f"📅 <b>Today:</b>\n"
+            f"🌟 <b>ID:</b> <code>{uid}</code>\n\n"
+            f"💎 <b>Current Balance:</b> <code>{format_balance(balance)} BDT</code>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{pe('🐾')} <b>ACTIVITY STATS:</b>\n\n"
+            f"🌞 <b>Today:</b>\n"
             f"├ 📱 Numbers: <code>{stats['today_numbers']}</code>\n"
             f"└ 🔑 Received OTPs: <code>{stats['today_otps']}</code>\n\n"
-            f"🔥 <b>Last 7 Days:</b>\n"
+            f"🌙 <b>Last 7 Days:</b>\n"
             f"├ 📱 Numbers: <code>{stats['last7d_numbers']}</code>\n"
             f"└ 🔑 Received OTPs: <code>{stats['last7d_otps']}</code>\n\n"
-            f"🌐 <b>All-Time:</b>\n"
+            f"🪐 <b>All-Time:</b>\n"
             f"├ 📱 Numbers: <code>{stats['total_numbers']}</code>\n"
             f"└ 🔑 Received OTPs: <code>{stats['total_otps']}</code>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━"
+            "━━━━━━━━━━━━━━━━━━━━━━━━"
         )
         
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(f"💸 {make_bold_unicode('WITHDRAW')}", callback_data="withdraw_start")]
+            [ui_ibtn(f"💸 {make_bold_unicode('WITHDRAW')}", callback_data="withdraw_start")]
         ])
         
         await update.message.reply_text(profile_text, parse_mode="HTML", reply_markup=keyboard)
@@ -2190,12 +2431,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if "SUPPORT" in text:
-        support_text = "💬 SUPPORT PANEL 🎧\n\nCLICK THE BUTTONS BELOW TO CONTACT SUPPORT"
+        support_text = f"{pe('💙')} <b>SUPPORT PANEL</b> {pe('💙')}\n\nCLICK THE BUTTONS BELOW TO CONTACT SUPPORT"
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💬 SUPPORT", url=SUPPORT_LINK, style="primary")],
-            [InlineKeyboardButton("👨‍💻 DEVELOPER", url="https://t.me/MinoXSupport0", style="danger")]
+            [ui_ibtn("💬 SUPPORT", url=SUPPORT_LINK, style="primary")],
+            [ui_ibtn("👨‍💻 DEVELOPER", url="https://t.me/MinoXSupport0", style="danger")]
         ])
-        await update.message.reply_text(support_text, reply_markup=keyboard, parse_mode="Markdown")
+        await update.message.reply_text(support_text, reply_markup=keyboard, parse_mode="HTML")
         return
 
     # Admin Panel (Pure Inline Transition)
@@ -2217,17 +2458,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         all_uids = list(user_db.keys())
         
         if not all_uids:
-            await update.message.reply_text("❌ পাঠানোর জন্য কোনো ইউজার পাওয়া যায়নি!")
+            await update.message.reply_text(f"{pe('💔')} <b>পাঠানোর জন্য কোনো ইউজার পাওয়া যায়নি!</b>")
             return
 
         success_ids, fail_ids = [], []
-        status_msg = await update.message.reply_text(f"🚀 <b>ব্রডকাস্ট শুরু হয়েছে...</b>\n🎯 টার্গেট: {len(all_uids)} জন ইউজার।", parse_mode="HTML")
+        status_msg = await update.message.reply_text(f"{pe('🎸')} <b>ব্রডকাস্ট শুরু হয়েছে...</b>\n{pe('⭐️')} <b>টার্গেট:</b> {len(all_uids)} জন ইউজার।", parse_mode="HTML")
 
         def format_broadcast_caption(caption_text):
             if not caption_text:
-                return "<blockquote>📢 <b>ADMIN NOTICE :</b></blockquote>"
+                return f"<blockquote>{pe('⭐️')} <b>ADMIN NOTICE :</b></blockquote>"
             formatted = re.sub(r'(\d{3,}[xX]{3,})', r'<code>\1</code>', str(caption_text))
-            return f"<blockquote>📢 <b>ADMIN NOTICE :</b></blockquote>\n\n{formatted}"
+            return f"<blockquote>{pe('⭐️')} <b>ADMIN NOTICE :</b></blockquote>\n\n{formatted}"
 
         for user_id_str in all_uids:
             try:
@@ -2310,7 +2551,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     except:
                         await context.bot.send_message(
                             chat_id=target_id,
-                            text="📢 <b>ADMIN NOTICE :</b>\n\nআপনার জন্য একটি নতুন বার্তা আছে, কিন্তু এটি প্রদর্শন করা সম্ভব হয়নি।",
+                            text=f"{pe('⭐️')} <b>ADMIN NOTICE :</b>\n\nআপনার জন্য একটি নতুন বার্তা আছে, কিন্তু এটি প্রদর্শন করা সম্ভব হয়নি।",
                             parse_mode="HTML"
                         )
                 success_ids.append(user_id_str)
@@ -2321,10 +2562,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await asyncio.sleep(0.05)
 
         report_text = (
-            f"✅ <b>ADMIN NOTICE COMPLETE !</b>\n\n"
-            f"📊 <b>BROADCAST REPORT:</b>\n\n"
-            f"<blockquote>✅ SUCCESSFULLY SENT: {len(success_ids)} USERS !</blockquote>\n"
-            f"<blockquote>❌ FAILED TO SEND: {len(fail_ids)} USERS !</blockquote>"
+            f"{pe('✨')} <b>ADMIN NOTICE COMPLETE !</b> {pe('✨')}\n\n"
+            f"{pe('⭐️')} <b>BROADCAST REPORT:</b>\n\n"
+            f"<blockquote>🌟 SUCCESSFULLY SENT: {len(success_ids)} USERS !</blockquote>\n"
+            f"<blockquote>💀 FAILED TO SEND: {len(fail_ids)} USERS !</blockquote>"
         )
         
         await status_msg.delete()
@@ -2333,66 +2574,67 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         random_suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=5))
         if success_ids:
             s_file = io.BytesIO(("\n".join(success_ids)).encode()); s_file.name = f"SUCCESS_{random_suffix}.txt"
-            await context.bot.send_document(chat_id=uid, document=s_file, caption="✅ Success User List")
+            await context.bot.send_document(chat_id=uid, document=s_file, caption=f"{pe('✨')} <b>Success User List</b>")
         if fail_ids:
             f_file = io.BytesIO(("\n".join(fail_ids)).encode()); f_file.name = f"FAILED_{random_suffix}.txt"
-            await context.bot.send_document(chat_id=uid, document=f_file, caption="❌ Failed User List")
+            await context.bot.send_document(chat_id=uid, document=f_file, caption=f"{pe('💀')} <b>Failed User List</b>")
         
         return
 
-    await update.message.reply_text("🔹 PLEASE USE THE BUTTONS BELOW:", reply_markup=main_keyboard(uid))
+    await update.message.reply_text(PLEASE_USE_BUTTONS_MSG, reply_markup=main_keyboard(uid))
 
 # ==================== COMMAND HANDLERS SECTION ====================
 
 async def get1number_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
     await show_app_selection(update, context)
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
     balance = get_user(uid)['balance']
-    await update.message.reply_text(f"💰 BALANCE: `{format_balance(balance)} BDT`", parse_mode="Markdown", reply_markup=main_keyboard(uid))
+    await update.message.reply_text(f"{pe('💎')} <b>BALANCE:</b> <code>{format_balance(balance)} BDT</code>", parse_mode="HTML", reply_markup=main_keyboard(uid))
 
 async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
     user_data = get_user(uid)
     stats = get_user_stats(uid)
     user = update.effective_user
     profile_text = (
-        f"👤 **YOUR PROFILE**\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"🏷️ NAME: `{user.full_name}`\n"
-        f"🆔 USERNAME: @{user.username or 'No username'}\n"
-        f"🗝️ ID: `{uid}`\n\n"
-        f"💵 BALANCE: {format_balance(user_data.get('balance', 0))} BDT\n\n"
-        f"✨ TODAY: 📱 {stats['today_numbers']} | 🔑 {stats['today_otps']}\n"
-        f"🔥 7 DAYS: 📱 {stats['last7d_numbers']} | 🔑 {stats['last7d_otps']}\n"
-        f"🌐 ALL TIME: 📱 {stats['total_numbers']} | 🔑 {stats['total_otps']}"
+        f"{pe('🐺')} <b>YOUR PROFILE</b> {pe('🐺')}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"🏷️ <b>NAME:</b> <code>{html.escape(user.full_name)}</code>\n"
+        f"🆔 <b>USERNAME:</b> @{html.escape(user.username or 'No username')}\n"
+        f"🗝️ <b>ID:</b> <code>{uid}</code>\n\n"
+        f"💎 <b>BALANCE:</b> <code>{format_balance(user_data.get('balance', 0))} BDT</code>\n\n"
+        f"✨ <b>TODAY:</b> 📱 {stats['today_numbers']} | 🔑 {stats['today_otps']}\n"
+        f"🌟 <b>7 DAYS:</b> 📱 {stats['last7d_numbers']} | 🔑 {stats['last7d_otps']}\n"
+        f"⭐️ <b>ALL TIME:</b> 📱 {stats['total_numbers']} | 🔑 {stats['total_otps']}"
     )
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"💸 {make_bold_unicode('WITHDRAW')}", callback_data="withdraw_start")]
+        [ui_ibtn(f"💸 {make_bold_unicode('WITHDRAW')}", callback_data="withdraw_start")]
     ])
-    await update.message.reply_text(profile_text, parse_mode="Markdown", reply_markup=keyboard)
+    await update.message.reply_text(profile_text, parse_mode="HTML", reply_markup=keyboard)
 
 async def refer_command_slash(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
     await refer_command(update, context)
 
 async def leaderboard_command_slash(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if is_user_banned(uid):
-        await update.message.reply_text("🚫 YOU ARE BANNED 🚫", reply_markup=main_keyboard(uid))
+        await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
     await leaderboard_command(update, context)
 
@@ -2425,7 +2667,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     try:
                         await context.bot.send_message(
                             referrer_id,
-                            f"🎉 <b>NEW REFERRAL!</b>\n\n<blockquote>🗝️ ID: <code>{uid}</code>\n💰 REWARD: {format_balance(REFERRAL_PRICE)} BDT\n👥 TOTAL REFERS: {new_count}</blockquote>",
+                            f"{pe('💕')} <b>NEW REFERRAL!</b> {pe('💕')}\n\n<blockquote>🗝️ ID: <code>{uid}</code>\n💎 REWARD: {format_balance(REFERRAL_PRICE)} BDT\n🐺 TOTAL REFERS: {new_count}</blockquote>",
                             parse_mode="HTML"
                         )
                     except:
@@ -2434,8 +2676,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 print(f"Referral error: {e}")
 
     context.user_data.clear()
-    await update.message.reply_text(WELCOME_MESSAGE, parse_mode="Markdown")
-    await update.message.reply_text("🔹 PLEASE USE THE BUTTONS BELOW:", reply_markup=main_keyboard(uid))
+    await update.message.reply_text(WELCOME_MESSAGE, parse_mode="HTML")
+    await update.message.reply_text(PLEASE_USE_BUTTONS_MSG, reply_markup=main_keyboard(uid))
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -2444,7 +2686,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
 
     if not is_admin(uid) and is_user_banned(uid):
-        await query.edit_message_text("🚫 YOU ARE BANNED 🚫")
+        await query.edit_message_text(BANNED_MSG)
         return
 
     # 🛡️ SMART INLINE GUARD
@@ -2474,7 +2716,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.delete()
         await context.bot.send_message(
             chat_id=uid,
-            text="🔙 Returned to main user panel.",
+            text=f"{pe('🌙')} <b>Returned to main user panel.</b>",
             reply_markup=main_keyboard(uid)
         )
         return
@@ -2482,7 +2724,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ৩. ইনলাইন ইউজার ম্যানেজমেন্ট সাব-মেনু
     if data == "adm_menu_user_mgnt":
         await query.message.edit_text(
-            "👥 <b>USER MANAGEMENT PANEL</b>\n───────────────────\nSelect an action from below:",
+            f"{pe('🐺')} <b>USER MANAGEMENT PANEL</b>\n───────────────────\n{pe('⭐️')} <b>Select an action from below:</b>",
             parse_mode="HTML",
             reply_markup=build_user_management_inline_keyboard()
         )
@@ -2491,7 +2733,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ৪. ইনলাইন সিস্টেম কনফিগারেশন সাব-মেনু
     if data == "adm_menu_sys_config":
         await query.message.edit_text(
-            "⚙️ <b>SYSTEM CONFIGURATION PANEL</b>\n───────────────────\nSelect an action from below:",
+            f"{pe('🪐')} <b>SYSTEM CONFIGURATION PANEL</b>\n───────────────────\n{pe('⭐️')} <b>Select an action from below:</b>",
             parse_mode="HTML",
             reply_markup=build_system_config_inline_keyboard()
         )
@@ -2501,10 +2743,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "adm_usermgnt_broadcast":
         context.user_data["broadcast_mode"] = True
         await query.message.edit_text(
-            "📢 <b>ADMIN BROADCAST SYSTEM</b>\n───────────────────\n"
-            "💬 Please send the message (Text/Photo/Video/Document etc.) - which will be sent to all users with a professional notification header.",
+            f"{pe('🎸')} <b>ADMIN BROADCAST SYSTEM</b>\n───────────────────\n"
+            f"{pe('💙')} Please send the message (Text/Photo/Video/Document etc.) - which will be sent to all users with a professional notification header.",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_user_mgnt", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_user_mgnt", style="danger")]])
         )
         return
 
@@ -2513,9 +2755,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if users:
             content = "\n".join(f"{i}. {u}" for i, u in enumerate(users, 1))
             f = io.BytesIO(content.encode()); f.name = f"ALL_USERS_{len(users)}.txt"
-            await context.bot.send_document(chat_id=uid, document=f, caption=f"👥 Total Users: {len(users)}")
+            await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('🐺')} <b>Total Users:</b> {len(users)}")
         else:
-            await query.message.reply_text("No users found.")
+            await query.message.reply_text(f"{pe('💔')} <b>No users found.</b>")
         return
 
     if data == "adm_usermgnt_all_balance":
@@ -2525,77 +2767,77 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines = [f"{i}. {uid_}: {v.get('balance', 0):.2f} BDT" for i, (uid_, v) in enumerate(user_db.items(), 1)]
             content = f"💰 TOTAL BALANCE: {total_bal:.2f} BDT\n\n" + "\n".join(lines)
             f = io.BytesIO(content.encode()); f.name = f"BALANCES_{total_bal:.0f}.txt"
-            await context.bot.send_document(chat_id=uid, document=f, caption=f"💵 Total Balance: {total_bal:.2f} BDT")
+            await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('💎')} <b>Total Balance:</b> {total_bal:.2f} BDT")
         else:
-            await query.message.reply_text("No data.")
+            await query.message.reply_text(f"{pe('💔')} <b>No data.</b>")
         return
 
     # ৬. সিস্টেম কনফিগারেশন অপশনস
     if data == "adm_sys_stats":
         t_n, t_o, s_n, s_o, tot_n, tot_o = get_global_system_stats()
         msg = (
-            f"📊 <b>SYSTEM STATUS</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            f"✨ <b>TODAY</b>\n📱 NUMBERS: {t_n}\n🔑 OTPS: {t_o}\n\n"
-            f"🔥 <b>LAST 7 DAYS</b>\n📱 NUMBERS: {s_n}\n🔑 OTPS: {s_o}\n\n"
-            f"🌐 <b>ALL TIME</b>\n📱 NUMBERS: {tot_n}\n🔑 OTPS: {tot_o}"
+            f"{pe('🪐')} <b>SYSTEM STATUS</b> {pe('🪐')}\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"{pe('✨')} <b>TODAY</b>\n📱 NUMBERS: {t_n}\n🔑 OTPS: {t_o}\n\n"
+            f"{pe('🌟')} <b>LAST 7 DAYS</b>\n📱 NUMBERS: {s_n}\n🔑 OTPS: {s_o}\n\n"
+            f"{pe('⭐️')} <b>ALL TIME</b>\n📱 NUMBERS: {tot_n}\n🔑 OTPS: {tot_o}"
         )
-        await query.message.edit_text(msg, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
+        await query.message.edit_text(msg, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
         return
 
     if data == "adm_sys_user_check":
         context.user_data["mode"] = "input_user_id"
         await query.message.edit_text(
-            "🔍 <b>USER STATUS CHECK</b>\n───────────────────\nPlease send the target Telegram ID:",
+            f"{pe('🪐')} <b>USER STATUS CHECK</b>\n───────────────────\n{pe('⭐️')} Please send the target Telegram ID:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
         )
         return
 
     if data == "adm_sys_ban":
         context.user_data["admin_ban_mode"] = True
         await query.message.edit_text(
-            "🚫 <b>BAN USER</b>\n───────────────────\nPlease send the Telegram ID to BAN:",
+            f"{pe('💀')} <b>BAN USER</b>\n───────────────────\n{pe('⭐️')} Please send the Telegram ID to BAN:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
         )
         return
 
     if data == "adm_sys_unban":
         context.user_data["admin_unban_mode"] = True
         await query.message.edit_text(
-            "🔓 <b>UNBAN USER</b>\n───────────────────\nPlease send the Telegram ID to UNBAN:",
+            f"{pe('✨')} <b>UNBAN USER</b>\n───────────────────\n{pe('⭐️')} Please send the Telegram ID to UNBAN:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
         )
         return
 
     if data == "adm_sys_banned_list":
         banned_list = load_banned_users()
         if not banned_list:
-            await query.message.edit_text("📜 NO BANNED USERS.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
+            await query.message.edit_text(f"{pe('⭐️')} <b>NO BANNED USERS.</b>", reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
             return
-        text = "📜 <b>BANNED USER LIST</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
+        text = f"{pe('💀')} <b>BANNED USER LIST</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
         for i, b_id in enumerate(banned_list, 1):
             text += f"{i}. <code>{b_id}</code>\n"
-        text += f"\n📊 Total: {len(banned_list)}"
-        await query.message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
+        text += f"\n⭐️ <b>Total:</b> {len(banned_list)}"
+        await query.message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("🔙 BACK"), callback_data="adm_menu_sys_config", style="danger")]]))
         return
 
     if data == "adm_sys_add_bal":
         context.user_data["add_balance_mode"] = True
         await query.message.edit_text(
-            "💰 <b>ADD BALANCE</b>\n───────────────────\nPlease send the Telegram ID to add balance:",
+            f"{pe('💎')} <b>ADD BALANCE</b>\n───────────────────\n{pe('⭐️')} Please send the Telegram ID to add balance:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
         )
         return
 
     if data == "adm_sys_rem_bal":
         context.user_data["remove_balance_mode"] = True
         await query.message.edit_text(
-            "💸 <b>REMOVE BALANCE</b>\n───────────────────\nPlease send the Telegram ID to remove balance:",
+            f"{pe('💗')} <b>REMOVE BALANCE</b>\n───────────────────\n{pe('⭐️')} Please send the Telegram ID to remove balance:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="adm_menu_sys_config", style="danger")]])
         )
         return
 
@@ -2603,9 +2845,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "manage_svc_back_to_list":
         kb = build_manage_services_inline_keyboard()
         await query.message.edit_text(
-            "⚙️ MANAGE SERVICES\n"
+            f"{pe('🐍')} <b>MANAGE SERVICES</b>\n"
             "───────────────────\n"
-            "SELECT A SERVICE:",
+            f"{pe('⭐️')} <b>SELECT A SERVICE:</b>",
             reply_markup=kb
         )
         return
@@ -2614,9 +2856,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "manage_svc_add":
         context.user_data["admin_state"] = "waiting_for_add_service_name_inline"
         await query.message.edit_text(
-            "📝 <b>Send the new service name (e.g. FACEBOOK):</b>",
+            f"{pe('🐍')} <b>Send the new service name (e.g. FACEBOOK):</b>",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data="manage_svc_back_to_list", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data="manage_svc_back_to_list", style="danger")]])
         )
         return
 
@@ -2626,10 +2868,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "waiting_for_rename_service_inline"
         context.user_data["temp_target_service"] = svc_name
         await query.message.edit_text(
-            f"✏️ <b>RENAME SERVICE: {svc_name.upper()}</b>\n───────────────────\n"
-            f"Please send the new name for this service:",
+            f"{pe('🎸')} <b>RENAME SERVICE: {html.escape(svc_name.upper())}</b>\n───────────────────\n"
+            f"{pe('⭐️')} Please send the new name for this service:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_view_{svc_name}", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_view_{svc_name}", style="danger")]])
         )
         return
 
@@ -2638,12 +2880,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         svc_name = data.replace("manage_svc_delete_init_", "")
         kb = InlineKeyboardMarkup([
             [
-                InlineKeyboardButton(make_bold_unicode("✅ CONFIRM"), callback_data=f"manage_svc_delete_do_{svc_name}", style="danger"),
-                InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_view_{svc_name}", style="primary")
+                ui_ibtn(make_bold_unicode("✅ CONFIRM"), callback_data=f"manage_svc_delete_do_{svc_name}", style="danger"),
+                ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_view_{svc_name}", style="primary")
             ]
         ])
         await query.message.edit_text(
-            f"🗑️ <b>Are you sure you want to delete service {svc_name.upper()} and all of its countries/ranges?</b>",
+            f"{pe('💀')} <b>Are you sure you want to delete service {html.escape(svc_name.upper())} and all of its countries/ranges?</b>",
             parse_mode="HTML",
             reply_markup=kb
         )
@@ -2659,9 +2901,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         kb = build_manage_services_inline_keyboard()
         await query.message.edit_text(
-            "⚙️ MANAGE SERVICES\n"
+            f"{pe('🐍')} <b>MANAGE SERVICES</b>\n"
             "───────────────────\n"
-            "SELECT A SERVICE:",
+            f"{pe('⭐️')} <b>SELECT A SERVICE:</b>",
             reply_markup=kb
         )
         return
@@ -2675,9 +2917,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
             
         await query.message.edit_text(
-            f"📁 SERVICE: <b>{svc_name.upper()}</b>\n"
+            f"{pe('🐍')} <b>SERVICE: {html.escape(svc_name.upper())}</b>\n"
             f"───────────────────\n"
-            f"SELECT A COUNTRY TO MANAGE RANGES:",
+            f"{pe('⭐️')} <b>SELECT A COUNTRY TO MANAGE RANGES:</b>",
             parse_mode="HTML",
             reply_markup=kb
         )
@@ -2701,9 +2943,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         kb = build_country_detail_keyboard(svc_name, country_name)
         await query.message.edit_text(
-            f"{flag} RANGES → {svc_name.upper()} → {country_name.upper()}\n"
+            f"{pe('🐍')} {flag} <b>RANGES</b> → {html.escape(svc_name.upper())} → {html.escape(country_name.upper())}\n"
             f"───────────────────\n"
-            f"TAP TO DELETE / EDIT:",
+            f"{pe('⭐️')} <b>TAP TO DELETE / EDIT:</b>",
             reply_markup=kb
         )
         return
@@ -2721,12 +2963,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cancel_cb = f"manage_svc_country_view_{svc_name}_{country_name}" if country_name else f"manage_svc_view_{svc_name}"
         
         await query.message.edit_text(
-            f"📶 <b>SERVICE: {svc_name.upper()}</b>\n"
+            f"{pe('🐍')} <b>SERVICE: {html.escape(svc_name.upper())}</b>\n"
             f"───────────────────\n"
-            f"Please send the new range value (e.g. <code>23672XXX</code>):\n"
+            f"{pe('⭐️')} Please send the new range value (e.g. <code>23672XXX</code>):\n"
             f"<i>(Country and flag will be auto-detected instantly)</i>",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=cancel_cb, style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=cancel_cb, style="danger")]])
         )
         return
 
@@ -2750,17 +2992,17 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 kb = build_country_detail_keyboard(svc_name, country_name)
                 flag = grouped[country_name]["flag"]
                 await query.message.edit_text(
-                    f"{flag} RANGES → {svc_name.upper()} → {country_name.upper()}\n"
+                    f"{pe('🐍')} {flag} <b>RANGES</b> → {html.escape(svc_name.upper())} → {html.escape(country_name.upper())}\n"
                     f"───────────────────\n"
-                    f"TAP TO DELETE / EDIT:",
+                    f"{pe('⭐️')} <b>TAP TO DELETE / EDIT:</b>",
                     reply_markup=kb
                 )
             else:
                 kb = build_service_detail_keyboard(svc_name)
                 await query.message.edit_text(
-                    f"📁 SERVICE: <b>{svc_name.upper()}</b>\n"
+                    f"{pe('🐍')} <b>SERVICE: {html.escape(svc_name.upper())}</b>\n"
                     f"───────────────────\n"
-                    f"SELECT A COUNTRY TO MANAGE RANGES:",
+                    f"{pe('⭐️')} <b>SELECT A COUNTRY TO MANAGE RANGES:</b>",
                     parse_mode="HTML",
                     reply_markup=kb
                 )
@@ -2774,12 +3016,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         kb = InlineKeyboardMarkup([
             [
-                InlineKeyboardButton(make_bold_unicode("✅ CONFIRM"), callback_data=f"manage_svc_delete_country_do_{svc_name}_{country_name}", style="danger"),
-                InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="primary")
+                ui_ibtn(make_bold_unicode("✅ CONFIRM"), callback_data=f"manage_svc_delete_country_do_{svc_name}_{country_name}", style="danger"),
+                ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="primary")
             ]
         ])
         await query.message.edit_text(
-            f"🗑️ <b>Are you sure you want to delete {country_name.upper()} and all of its ranges from {svc_name.upper()}?</b>",
+            f"{pe('💀')} <b>Are you sure you want to delete {html.escape(country_name.upper())} and all of its ranges from {html.escape(svc_name.upper())}?</b>",
             parse_mode="HTML",
             reply_markup=kb
         )
@@ -2807,9 +3049,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.answer(f"Deleted {country_name}", show_alert=True)
             kb = build_service_detail_keyboard(svc_name)
             await query.message.edit_text(
-                f"📁 SERVICE: <b>{svc_name.upper()}</b>\n"
+                f"{pe('🐍')} <b>SERVICE: {html.escape(svc_name.upper())}</b>\n"
                 f"───────────────────\n"
-                f"SELECT A COUNTRY TO MANAGE RANGES:",
+                f"{pe('⭐️')} <b>SELECT A COUNTRY TO MANAGE RANGES:</b>",
                 parse_mode="HTML",
                 reply_markup=kb
             )
@@ -2826,11 +3068,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["temp_target_country"] = country_name
         
         await query.message.edit_text(
-            f"✏️ <b>RENAME COUNTRY: {country_name.upper()}</b>\n"
+            f"{pe('🎸')} <b>RENAME COUNTRY: {html.escape(country_name.upper())}</b>\n"
             f"───────────────────\n"
-            f"Please send the new name for this country:",
+            f"{pe('⭐️')} Please send the new name for this country:",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="danger")]])
         )
         return
 
@@ -2845,11 +3087,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["temp_target_range"] = range_val
         
         await query.message.edit_text(
-            f"✏️ <b>EDIT RANGE: {range_val}</b>\n"
+            f"{pe('🎸')} <b>EDIT RANGE: {html.escape(str(range_val))}</b>\n"
             f"───────────────────\n"
-            f"Please send the new range value (e.g. <code>23672XXX</code>):",
+            f"{pe('⭐️')} Please send the new range value (e.g. <code>23672XXX</code>):",
             parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="danger")]])
+            reply_markup=InlineKeyboardMarkup([[ui_ibtn(make_bold_unicode("❌ CANCEL"), callback_data=f"manage_svc_country_view_{svc_name}_{country_name}", style="danger")]])
         )
         return
 
@@ -2880,8 +3122,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         keyboard = _build_countries_keyboard(ranges, idx)
         await query.message.edit_text(
-            f"📞 <b>GET NUMBER</b>\n\n"
-            f"<blockquote>📱 Service: <b>{html.escape(sid)}</b></blockquote>\n"
+            f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
+            f"<blockquote>📱 Service: <b>{html.escape(str(sid))}</b></blockquote>\n"
             f"<blockquote>🌍 আপনার পছন্দের <b>Country</b> সিলেক্ট করুন:</blockquote>",
             parse_mode="HTML",
             reply_markup=keyboard
@@ -2926,12 +3168,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "back_services":
         services = load_custom_services()
         if not services:
-            await query.message.edit_text("❌ Services লোড করা যায়নি।")
+            await query.message.edit_text(f"{pe('❌')} <b>Services লোড করা যায়নি।</b>")
             return
         context.user_data["la_services"] = services
         keyboard = _build_services_keyboard(services)
         await query.message.edit_text(
-            "📞 <b>GET NUMBER</b>\n\n"
+            f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
             "<blockquote>📱 নিচ থেকে একটি <b>Service</b> সিলেক্ট করুন:</blockquote>",
             parse_mode="HTML",
             reply_markup=keyboard
@@ -2944,7 +3186,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if r_text:
             try:
                 await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")
+                    ui_ibtn("📢 OTP GROUP", url="https://t.me/MinoXSupport0", style="primary")
                 ]]))
             except:
                 pass
@@ -2956,12 +3198,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         balance = get_user(uid)['balance']
         if balance < MIN_WITHDRAW:
             await query.message.reply_text(
-                f"<blockquote>💵 BALANCE: {format_balance(balance)} BDT\n📉 MIN WITHDRAW: {MIN_WITHDRAW} BDT</blockquote>",
+                f"<blockquote>{pe('💎')} BALANCE: {format_balance(balance)} BDT\n{pe('🌙')} MIN WITHDRAW: {MIN_WITHDRAW} BDT</blockquote>",
                 parse_mode="HTML"
             )
             return
         context.user_data["withdraw_mode"] = "select_method"
-        await query.message.reply_text("💳 SELECT YOUR PAYMENT METHOD!", reply_markup=withdraw_method_keyboard())
+        await query.message.reply_text(f"{pe('💎')} <b>SELECT YOUR PAYMENT METHOD!</b>", reply_markup=withdraw_method_keyboard())
         return
 
     if data == "withdraw_confirm":
@@ -2995,7 +3237,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 continue
         f = io.BytesIO(content.encode())
         f.name = f"REF_{target_uid}.txt"
-        await context.bot.send_document(chat_id=uid, document=f, caption="✅ **REFERRAL DATA**", parse_mode="Markdown")
+        await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('💕')} <b>REFERRAL DATA</b>", parse_mode="HTML")
         return
 
     if data.startswith("full_logs_"):
@@ -3028,7 +3270,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f.name = f"USER_{target_uid}.txt"
         await context.bot.send_document(
             chat_id=uid, document=f,
-            caption=f"✅ <b>DATA FOR USER: <code>{target_uid}</code></b>",
+            caption=f"{pe('🐍')} <b>DATA FOR USER: <code>{target_uid}</code></b>",
             parse_mode="HTML"
         )
         return
