@@ -21,7 +21,8 @@ API_KEY = (os.environ.get("API_KEY") or DEFAULT_API_KEY).strip()
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is required.")
 
-BASE_URL = "https://numberpanel.tech/api/otp?count=200"           # Panel domain
+PANEL_API_BASE = os.environ.get("PANEL_API_BASE", "https://api.numberpanel.tech").strip().rstrip("/") or "https://api.numberpanel.tech"
+BASE_URL = PANEL_API_BASE
 
 # Persistent data directory (set DATA_DIR=/data when using a Railway volume)
 DATA_DIR = os.environ.get("DATA_DIR", ".").strip() or "."
@@ -342,8 +343,12 @@ client_async = httpx.AsyncClient(
 )
 
 active_numbers = {}
-last_range = {}
-CHECK_INTERVAL = 0.2
+last_selection = {}
+try:
+    CHECK_INTERVAL = float(os.environ.get("MONITOR_INTERVAL", "2.0"))
+except ValueError:
+    CHECK_INTERVAL = 2.0
+ACTIVE_NUMBER_TTL_SECONDS = 20 * 60
 
 # ==================== HELPERS SECTION ====================
 
@@ -1258,34 +1263,70 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 # ==================== GET NUMBER — SERVICE SELECTION ====================
 
+async def get_services_for_user():
+    live_services = await fetch_panel_services()
+    if live_services:
+        return live_services
+    local_services = []
+    for svc in load_custom_services():
+        sid = str(svc.get("sid") or "").strip()
+        if not sid:
+            continue
+        local_services.append({
+            "sid": sid,
+            "name": sid,
+            "api_value": sid.lower(),
+            "count": len(svc.get("ranges", [])),
+            "source": "local",
+            "raw": svc,
+        })
+    return local_services
+
+async def get_countries_for_user(service):
+    service_value = str(service.get("api_value") or service.get("sid") or service.get("name") or "").strip()
+    live_countries = await fetch_panel_countries(service_value)
+    if live_countries:
+        return live_countries
+    service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
+    target = None
+    for svc in load_custom_services():
+        if str(svc.get("sid") or "").strip().upper() == service_sid:
+            target = svc
+            break
+    if not target:
+        return []
+    grouped = get_grouped_countries_for_service(target)
+    countries = []
+    for cname, info in grouped.items():
+        countries.append({
+            "name": cname,
+            "code": cname,
+            "api_value": cname.lower(),
+            "flag": info.get("flag") or "🌍",
+            "count": len(info.get("ranges", [])),
+            "source": "local",
+            "ranges": info.get("ranges", []),
+        })
+    return countries
+
 def _build_services_keyboard(services):
     temp_btns = []
     for i, svc in enumerate(services):
-        sid   = svc.get("sid", f"Service {i+1}")
-        ranges = svc.get("ranges", [])
-        label  = f"🚀 {sid} ({len(ranges)})"
-        
+        sid = svc.get("sid") or svc.get("name") or f"Service {i+1}"
+        count = svc.get("count")
+        label = f"🚀 {sid} ({count})" if count is not None else f"🚀 {sid}"
         temp_btns.append(ui_ibtn(label, callback_data=f"svc_{i}", style="primary"))
-        
     rows = [temp_btns[j:j+2] for j in range(0, len(temp_btns), 2)]
     return InlineKeyboardMarkup(rows)
 
-def _build_countries_keyboard(ranges, service_idx):
+def _build_countries_keyboard(countries):
     btns = []
-    seen = {}
-    for i, r_item in enumerate(ranges[:24]):
-        r_text = r_item.get("range", "")
-        country_display = r_item.get("country", "")
-        if not country_display:
-            prefix = re.sub(r'[xX]+$', '', str(r_text)).strip()
-            prefix_clean = re.sub(r'\D', '', prefix)
-            flag, cname = get_country_info(prefix_clean)
-            country_display = f"{flag} {cname}"
-
-        label = f"{country_display}"
-        if label not in seen:
-            seen[label] = i
-            btns.append(ui_ibtn(label, callback_data=f"rng_{i}", style="primary"))
+    for i, country in enumerate(countries[:24]):
+        flag = country.get("flag") or "🌍"
+        name = country.get("name") or country.get("country") or f"Country {i+1}"
+        count = country.get("count")
+        label = f"{flag} {name} ({count})" if count is not None else f"{flag} {name}"
+        btns.append(ui_ibtn(label, callback_data=f"ctr_{i}", style="primary"))
     rows = [btns[j:j+2] for j in range(0, len(btns), 2)]
     rows.append([ui_ibtn("◀️ BACK", callback_data="back_services", style="danger")])
     return InlineKeyboardMarkup(rows)
@@ -1296,11 +1337,10 @@ async def show_app_selection(update, context):
         await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    services = load_custom_services()
-
+    services = await get_services_for_user()
     if not services:
         await update.message.reply_text(
-            f"{pe('💔')} <b>Sorry, no services are available right now.</b>\n⏳ Please wait for an admin to add a service.",
+            f"{pe('💔')} <b>Sorry, no services are available right now.</b>\n⏳ Please try again later.",
             parse_mode="HTML",
             reply_markup=main_keyboard(uid)
         )
@@ -1315,152 +1355,387 @@ async def show_app_selection(update, context):
         reply_markup=keyboard
     )
 
+# ==================== PANEL API HELPERS (NEW API) ====================
+
+def _extract_api_items(payload, keys):
+    if isinstance(payload, list):
+        return payload
+    if not isinstance(payload, dict):
+        return None
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, list):
+            return value
+        if isinstance(value, dict):
+            nested = _extract_api_items(value, keys)
+            if nested is not None:
+                return nested
+            items = []
+            for name, info in value.items():
+                if isinstance(info, dict):
+                    entry = dict(info)
+                    entry.setdefault("name", name)
+                    items.append(entry)
+                else:
+                    items.append({"name": name, "count": info})
+            return items
+    data = payload.get("data")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return _extract_api_items(data, keys)
+    return None
+
+def _first_api_value(mapping, keys, default=None):
+    if not isinstance(mapping, dict):
+        return default
+    for key in keys:
+        value = mapping.get(key)
+        if value is not None and value != "":
+            return value
+    return default
+
+def _coerce_count(value):
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, list):
+        return len(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+def _flag_from_code(code):
+    letters = re.sub(r"[^A-Za-z]", "", str(code or "")).upper()
+    if len(letters) == 2:
+        return "".join(chr(0x1F1E6 + ord(ch) - 65) for ch in letters)
+    return ""
+
+def _normalize_service_item(item, index=0):
+    if isinstance(item, str):
+        name = item.strip()
+        if not name:
+            return None
+        return {"sid": name, "name": name, "api_value": name, "count": None, "source": "panel"}
+    if not isinstance(item, dict):
+        return None
+    base = item.get("service") if isinstance(item.get("service"), dict) else item
+    name = _first_api_value(base, ["service", "name", "service_name", "slug", "id", "code"])
+    if not name:
+        name = f"Service {index + 1}"
+    name = str(name).strip()
+    count = _coerce_count(_first_api_value(base, ["count", "available", "available_count", "numbers", "stock", "total", "total_count"]))
+    api_value = _first_api_value(base, ["service", "name", "slug", "id", "code"], default=name)
+    return {
+        "sid": name,
+        "name": name,
+        "api_value": str(api_value).strip().lower(),
+        "count": count,
+        "source": "panel",
+        "raw": item,
+    }
+
+def _normalize_country_item(item, index=0):
+    if isinstance(item, str):
+        name = item.strip()
+        if not name:
+            return None
+        return {"name": name, "code": name, "api_value": name, "flag": "🌍", "count": None, "source": "panel"}
+    if not isinstance(item, dict):
+        return None
+    base = item.get("country") if isinstance(item.get("country"), dict) else item
+    name = _first_api_value(base, ["name", "country", "country_name", "title", "label"])
+    code = _first_api_value(base, ["code", "country_code", "iso", "iso_code", "slug", "id"], default="")
+    if not name:
+        name = code or f"Country {index + 1}"
+    name = str(name).strip()
+    code = str(code).strip() if code else ""
+    flag = _first_api_value(base, ["flag", "emoji", "country_flag"], default="")
+    if not flag:
+        flag = _flag_from_code(code) or "🌍"
+    count = _coerce_count(_first_api_value(base, ["count", "available", "available_count", "numbers", "stock", "total", "total_count"]))
+    api_value = _first_api_value(base, ["country", "name", "country_name", "slug", "code", "iso"], default=name)
+    return {
+        "name": name,
+        "code": code,
+        "api_value": str(api_value).strip(),
+        "flag": str(flag),
+        "count": count,
+        "source": "panel",
+        "raw": item,
+    }
+
+def _normalize_otp_item(item, fallback_number=None):
+    if not isinstance(item, dict):
+        return None
+    data = item.get("data") if isinstance(item.get("data"), dict) else item
+    number = _first_api_value(data, ["number", "phone", "full_number", "msisdn", "to", "recipient"], default=fallback_number)
+    if not number:
+        return None
+    otp_value = _first_api_value(data, ["otp", "otp_code", "code", "extracted_otp", "pin", "verification_code"])
+    if isinstance(otp_value, dict):
+        otp_code = _first_api_value(otp_value, ["code", "otp", "value"])
+    else:
+        otp_code = otp_value
+    full_sms = _first_api_value(data, ["sms", "message", "text", "msg", "content", "full_sms", "body"], default="")
+    if isinstance(full_sms, dict):
+        full_sms = _first_api_value(full_sms, ["text", "message", "content", "body"], default="")
+    if not otp_code and full_sms:
+        otp_code, _ = extract_link_and_otp(str(full_sms))
+    if not full_sms and otp_code:
+        full_sms = str(otp_code)
+    timestamp = _first_api_value(data, ["timestamp", "created_at", "received_at", "time", "date", "datetime"], default="")
+    service = _first_api_value(data, ["service", "service_name", "app", "sender", "provider"], default="")
+    otp_id = _first_api_value(data, ["otp_id", "message_id", "id", "rental_id", "uuid"], default="")
+    return {
+        "number": str(number),
+        "otp": str(otp_code) if otp_code else None,
+        "message": str(full_sms),
+        "timestamp": str(timestamp),
+        "service": str(service),
+        "otp_id": str(otp_id),
+    }
+
+async def _panel_get(path, params=None):
+    try:
+        r = await client_async.get(f"{PANEL_API_BASE}{path}", params=params)
+        if r.status_code != 200:
+            print(f"Panel API error {path}: HTTP {r.status_code} {r.text[:200]}")
+            return None
+        return r.json()
+    except Exception as e:
+        print(f"Panel API error {path}: {e}")
+        return None
+
+async def _panel_post(path, payload):
+    try:
+        r = await client_async.post(f"{PANEL_API_BASE}{path}", json=payload)
+        if r.status_code != 200:
+            print(f"Panel API error {path}: HTTP {r.status_code} {r.text[:200]}")
+            try:
+                return r.json()
+            except Exception:
+                return None
+        return r.json()
+    except Exception as e:
+        print(f"Panel API error {path}: {e}")
+        return None
+
+async def fetch_panel_services():
+    data = await _panel_get("/api/services")
+    if data is None:
+        return None
+    if isinstance(data, dict) and data.get("success") is False:
+        print(f"Panel services error: {data.get('error') or data.get('message')}")
+        return None
+    items = _extract_api_items(data, ["services", "data"]) or []
+    services = []
+    for idx, item in enumerate(items):
+        normalized = _normalize_service_item(item, idx)
+        if normalized:
+            services.append(normalized)
+    return services
+
+async def fetch_panel_countries(service_value):
+    data = await _panel_get("/api/countries", {"service": service_value})
+    if data is None:
+        return None
+    if isinstance(data, dict) and data.get("success") is False:
+        print(f"Panel countries error: {data.get('error') or data.get('message')}")
+        return None
+    items = _extract_api_items(data, ["countries", "data"]) or []
+    countries = []
+    for idx, item in enumerate(items):
+        normalized = _normalize_country_item(item, idx)
+        if normalized:
+            countries.append(normalized)
+    return countries
+
+async def fetch_panel_otps(limit=200):
+    data = await _panel_get("/api/my_otps", {"limit": max(1, min(int(limit), 200))})
+    if data is None:
+        return None
+    if isinstance(data, dict) and data.get("success") is False:
+        print(f"Panel my_otps error: {data.get('error') or data.get('message')}")
+        return None
+    items = _extract_api_items(data, ["otps", "data", "history", "messages"]) or []
+    otps = []
+    for item in items:
+        normalized = _normalize_otp_item(item)
+        if normalized:
+            otps.append(normalized)
+    return otps
+
+async def fetch_panel_my_numbers():
+    data = await _panel_get("/api/my_numbers")
+    if data is None:
+        return None
+    if isinstance(data, dict) and data.get("success") is False:
+        print(f"Panel my_numbers error: {data.get('error') or data.get('message')}")
+        return None
+    items = _extract_api_items(data, ["numbers", "data"]) or []
+    numbers = []
+    for item in items:
+        if isinstance(item, dict):
+            numbers.append(item)
+        elif isinstance(item, str):
+            numbers.append({"number": item})
+    return numbers
+
+async def fetch_panel_latest_otp(number):
+    data = await _panel_get("/api/latest_otp", {"number": number})
+    if data is None:
+        return None
+    if isinstance(data, dict) and data.get("success") is False:
+        return None
+    if isinstance(data, dict) and data.get("has_otp") is False:
+        return None
+    return _normalize_otp_item(data, fallback_number=number)
+
+async def request_panel_number(service, country):
+    service_value = str(service.get("api_value") or service.get("sid") or service.get("name") or "").strip().lower()
+    country_value = str(country.get("api_value") or country.get("name") or country.get("code") or "random").strip()
+    data = await _panel_post("/api/request_number", {"service": service_value, "country": country_value})
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "Panel API request failed"}
+    if data.get("success") is False:
+        return {"ok": False, "error": str(data.get("error") or data.get("message") or "Number request failed")}
+    payload = data.get("data") if isinstance(data.get("data"), dict) else data
+    number = _first_api_value(payload, ["number", "full_number", "phone", "msisdn"])
+    if not number:
+        return {"ok": False, "error": str(data.get("error") or data.get("message") or "No number returned")}
+    return {
+        "ok": True,
+        "number": str(number),
+        "rental_id": str(_first_api_value(payload, ["rental_id", "id", "uuid"], default="") or ""),
+        "otp": _first_api_value(payload, ["otp", "otp_code", "code"]),
+        "sms": str(_first_api_value(payload, ["sms", "message", "text"], default="") or ""),
+        "raw": data,
+    }
+
 # ==================== AUTO OTP MONITOR SECTION ====================
 
 async def monitor_loop(app):
     while True:
         try:
-            r = await client_async.get(f"{BASE_URL}/success_otp?api_key={API_KEY}")
-            if r.status_code != 200:
-                print(f"Monitor API Error: HTTP Status {r.status_code}")
-                await asyncio.sleep(CHECK_INTERVAL)
-                continue
-                
-            try:
-                res = r.json()
-            except json.JSONDecodeError:
-                raw_text = r.text.strip()
-                if raw_text and raw_text != "no_otp":
-                    print(f"Monitor raw API non-JSON response: {raw_text[:100]}")
-                await asyncio.sleep(CHECK_INTERVAL)
-                continue
-            
-            otps = []
-            if isinstance(res, dict):
-                if "data" in res and isinstance(res["data"], dict) and "otps" in res["data"]:
-                    otps = res["data"]["otps"]
-                elif "otps" in res:
-                    otps = res["otps"]
-                elif "data" in res and isinstance(res["data"], list):
-                    otps = res["data"]
-            elif isinstance(res, list):
-                otps = res
+            if active_numbers:
+                otps = await fetch_panel_otps(limit=200)
+                if otps is None:
+                    my_numbers = await fetch_panel_my_numbers()
+                    otps = []
+                    for entry in my_numbers or []:
+                        normalized = _normalize_otp_item(entry)
+                        if normalized and normalized.get("otp"):
+                            otps.append(normalized)
 
-            if otps:
-                paid_data = load_data(PAID_SMS_FILE)
-                range_db = load_data(DATA_RANGE_FILE)
-                paid_keys_set = set(paid_data.keys())
-                processed_in_session = set()
+                if otps:
+                    paid_data = load_data(PAID_SMS_FILE)
+                    range_db = load_data(DATA_RANGE_FILE)
+                    paid_keys_set = set(paid_data.keys())
+                    processed_in_session = set()
 
-                for otp in otps:
-                    num = normalize_number(otp.get("number") or otp.get("phone") or otp.get("to") or "")
-                    full_sms = (
-                        otp.get('message') or 
-                        otp.get('otp') or 
-                        otp.get('sms') or 
-                        otp.get('text') or 
-                        otp.get('msg') or 
-                        otp.get('content') or 
-                        "No SMS Content"
-                    )
-                    
-                    ext_otp, ext_link = extract_link_and_otp(full_sms)
-                    otp_code = otp.get("otp_code") or otp.get("otp") or ext_otp
-                    
-                    otp_id = str(otp.get("otp_id", ""))
-                    sms_key = otp_id if otp_id else f"{num}_{full_sms}"
+                    for otp in otps:
+                        num = normalize_number(otp.get("number") or "")
+                        if not num:
+                            continue
+                        full_sms = otp.get("message") or otp.get("otp") or "No SMS Content"
+                        otp_code = otp.get("otp") or extract_link_and_otp(str(full_sms))[0]
+                        otp_id = str(otp.get("otp_id") or "")
+                        sms_key = otp_id if otp_id else f"{num}_{otp_code}_{otp.get('timestamp', '')}_{full_sms}"
 
-                    matched_key = None
-                    for active_num in active_numbers.keys():
-                        if numbers_match(num, active_num):
-                            matched_key = active_num
-                            break
+                        matched_key = None
+                        for active_num in active_numbers.keys():
+                            if numbers_match(num, active_num):
+                                matched_key = active_num
+                                break
 
-                    if (matched_key is not None and
-                            sms_key not in paid_keys_set and
-                            sms_key not in processed_in_session):
+                        if (matched_key is not None and
+                                sms_key not in paid_keys_set and
+                                sms_key not in processed_in_session):
 
-                        details = active_numbers[matched_key]
-                        paid_keys_set.add(sms_key)
-                        processed_in_session.add(sms_key)
-                        paid_data[sms_key] = {"uid": details["uid"], "otp": otp_code}
+                            details = active_numbers[matched_key]
+                            paid_keys_set.add(sms_key)
+                            processed_in_session.add(sms_key)
+                            paid_data[sms_key] = {"uid": details["uid"], "otp": otp_code}
 
-                        # Real-time balance and OTP stats update
-                        await update_db_balance(details["uid"], OTP_RATE)
-                        add_otp_received(details["uid"])
-                        log_global_activity(details["uid"], "OTP_RECEIVED", {"number": matched_key, "otp": otp_code, "sms": full_sms})
+                            await update_db_balance(details["uid"], OTP_RATE)
+                            add_otp_received(details["uid"])
+                            log_global_activity(details["uid"], "OTP_RECEIVED", {"number": matched_key, "otp": otp_code, "sms": full_sms})
 
-                        num_range_info = range_db.get(matched_key, {}).get("range", "")
-                        if not num_range_info:
-                            num_range_info = active_numbers.get(matched_key, {}).get("range", "")
-                        if not num_range_info and matched_key:
-                            _d = re.sub(r'\D', '', str(matched_key))
-                            num_range_info = (_d[:-3] + 'XXX') if len(_d) > 3 else (_d + 'XXX')
+                            num_range_info = range_db.get(matched_key, {}).get("range", "") or details.get("range", "")
+                            country_flag = details.get("country_flag")
+                            country_name = details.get("country_name")
+                            if not country_flag or not country_name:
+                                country_flag, country_name = get_country_info(matched_key)
+                            service_name = otp.get("service") or details.get("service") or detect_service(str(full_sms))
+                            clean_num = matched_key.replace('+', '').strip()
+                            full_number = f"+{clean_num}"
+                            masked_number = f"+{mask_number(clean_num)}"
 
-                        country_flag, country_name = get_country_info(matched_key)
-                        service_name = detect_service(full_sms)
-                        clean_num = matched_key.replace('+', '').strip()
-                        full_number = f"+{clean_num}"
-                        masked_number = f"+{mask_number(clean_num)}"
+                            safe_full_sms = html.escape(str(full_sms))
+                            safe_otp_code = html.escape(str(otp_code))
 
-                        safe_full_sms = html.escape(str(full_sms))
-                        safe_otp_code = html.escape(str(otp_code))
+                            link_section = ""
+                            ext_link = None
+                            if full_sms:
+                                _, ext_link = extract_link_and_otp(str(full_sms))
+                            if ext_link:
+                                safe_link = html.escape(str(ext_link), quote=True)
+                                link_section = f"<blockquote>🔗 <b>LINK:</b> <a href='{safe_link}'>{safe_link}</a></blockquote>\n"
 
-                        link_section = ""
-                        if ext_link:
-                            safe_link = html.escape(str(ext_link), quote=True)
-                            link_section = f"<blockquote>🔗 <b>LINK:</b> <a href='{safe_link}'>{safe_link}</a></blockquote>\n"
+                            safe_country = html.escape(str(country_name))
+                            safe_service = html.escape(str(service_name).upper())
+                            safe_range = html.escape(str(num_range_info))
+                            range_block = f"<blockquote>📶 RANGE: <code>{safe_range}</code></blockquote>\n" if safe_range else ""
 
-                        safe_country = html.escape(str(country_name))
-                        safe_service = html.escape(str(service_name))
-                        safe_range = html.escape(str(num_range_info))
-                        user_msg = (
-                            f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
-                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
-                            f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
-                            f"<blockquote>📞 NUMBER: <code>{full_number}</code></blockquote>\n"
-                            f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
-                            f"{link_section}\n"
-                            f"<blockquote>📩 FULL SMS:\n<code>{safe_full_sms}</code></blockquote>\n\n"
-                            f"<b>{pe('💎')} ADD BALANCE FOR {OTP_RATE:.2f} BDT</b>"
-                        )
+                            user_msg = (
+                                f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
+                                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
+                                f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
+                                f"<blockquote>📞 NUMBER: <code>{full_number}</code></blockquote>\n"
+                                f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
+                                f"{link_section}\n"
+                                f"<blockquote>📩 FULL SMS:\n<code>{safe_full_sms}</code></blockquote>\n\n"
+                                f"<b>{pe('💎')} ADD BALANCE FOR {OTP_RATE:.2f} BDT</b>"
+                            )
 
-                        group_msg = (
-                            f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
-                            f"<blockquote>📶 RANGE: <code>{safe_range}</code></blockquote>\n"
-                            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
-                            f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
-                            f"<blockquote>📞 NUMBER: <code>{masked_number}</code></blockquote>\n"
-                            f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
-                            f"{link_section}\n"
-                            f"<blockquote>📩 FULL SMS:\n<code>{safe_full_sms}</code></blockquote>"
-                        )
+                            group_msg = (
+                                f"{pe('✨')} <b>OTP RECEIVE SUCCESSFUL</b> {pe('✨')}\n\n"
+                                f"{range_block}"
+                                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {safe_country}</code></blockquote>\n"
+                                f"<blockquote>📱 SERVICE: <code>{safe_service}</code></blockquote>\n"
+                                f"<blockquote>📞 NUMBER: <code>{masked_number}</code></blockquote>\n"
+                                f"<blockquote>🔑 OTP: <code>{safe_otp_code}</code></blockquote>\n"
+                                f"{link_section}\n"
+                                f"<blockquote>📩 FULL SMS:\n<code>{safe_full_sms}</code></blockquote>"
+                            )
 
-                        group_buttons = InlineKeyboardMarkup([
-                            [
-                                ui_ibtn("‼️ PANEL", url=PANEL_LINK, style="primary"),
-                                ui_ibtn("📢 CHANNEL", url=CHANNEL_LINK, style="primary")
-                            ]
-                        ])
+                            group_buttons = InlineKeyboardMarkup([
+                                [
+                                    ui_ibtn("‼️ PANEL", url=PANEL_LINK, style="primary"),
+                                    ui_ibtn("📢 CHANNEL", url=CHANNEL_LINK, style="primary")
+                                ]
+                            ])
 
-                        try:
-                            await app.bot.send_message(details["uid"], user_msg, parse_mode="HTML")
-                        except Exception as e:
-                            print(f"❌ User Message Send Fail: {e}")
+                            try:
+                                await app.bot.send_message(details["uid"], user_msg, parse_mode="HTML")
+                            except Exception as e:
+                                print(f"❌ User Message Send Fail: {e}")
 
-                        try:
-                            await app.bot.send_message(OTP_GROUP_ID, group_msg, parse_mode="HTML", reply_markup=group_buttons)
-                        except Exception as e:
-                            print(f"❌ Group Send Fail: {e}")
+                            try:
+                                await app.bot.send_message(OTP_GROUP_ID, group_msg, parse_mode="HTML", reply_markup=group_buttons)
+                            except Exception as e:
+                                print(f"❌ Group Send Fail: {e}")
 
-                        save_data(paid_data, PAID_SMS_FILE)
+                            save_data(paid_data, PAID_SMS_FILE)
 
                 current_time = datetime.now()
                 for num_key in list(active_numbers.keys()):
                     entry = active_numbers[num_key]
                     if 'timestamp' not in entry:
                         entry['timestamp'] = current_time
-                    elif (current_time - entry['timestamp']).total_seconds() > 3600:
+                    elif (current_time - entry['timestamp']).total_seconds() > ACTIVE_NUMBER_TTL_SECONDS:
                         del active_numbers[num_key]
 
         except Exception as e:
@@ -1469,131 +1744,71 @@ async def monitor_loop(app):
 
 # ==================== WORKER & API SECTION ====================
 
-async def fetch_number_async(range_str):
-    """
-    Optimized API parser that parses any API response (JSON, colon-separated, pipe-separated)
-    very quickly and returns the correct active number.
-    """
-    try:
-        url = f"{BASE_URL}/getnumber?api_key={API_KEY}&rid={range_str}&range={range_str}&target={range_str}&national=1&remove_plus=1"
-        r = await client_async.get(url)
-        
-        if r.status_code != 200:
-            print(f"fetch_number_async Error: HTTP {r.status_code}")
-            return None
-            
-        raw_text = r.text.strip()
-        if not raw_text:
-            return None
-            
-        # Skip various panel error keywords
-        err_keywords = ["NO_NUMBERS", "NO_NUMBER", "OUT_OF_STOCK", "BANNED", "LIMIT", "ERROR", "BALANCE", "EMPTY", "SQL"]
-        if any(err in raw_text.upper() for err in err_keywords):
-            return None
-
-        # 1. JSON response parsing
-        try:
-            data = r.json()
-            if isinstance(data, dict):
-                if str(data.get("status")).lower() in ["error", "fail", "false"]:
-                    return None
-                
-                d = data.get("data") if isinstance(data.get("data"), dict) else data
-                number = d.get("full_number") or d.get("number") or d.get("phone") or d.get("phoneNumber") or d.get("mobile")
-                if number:
-                    return {
-                        "number": str(number),
-                        "otp_now": bool(d.get("otp_now", False) or d.get("otp")),
-                        "otp": d.get("otp"),
-                        "sms": d.get("sms") or d.get("message"),
-                    }
-        except:
-            pass
-
-        # 2. Text response parsing (ACCESS_NUMBER:ID:NUMBER, ID|NUMBER, or direct number)
-        parts = re.split(r'[:|]', raw_text)
-        for part in reversed(parts):
-            clean_part = re.sub(r'\D', '', part.strip())
-            # Local/international numbers are usually 7 to 15 digits
-            if len(clean_part) >= 7 and len(clean_part) <= 15 and clean_part.isdigit():
-                return {"number": clean_part, "otp_now": False, "otp": None, "sms": None}
-                    
-        # 3. If the response contains only a number without separators
-        clean_all = re.sub(r'\D', '', raw_text)
-        if len(clean_all) >= 7 and len(clean_all) <= 15 and clean_all.isdigit():
-            return {"number": clean_all, "otp_now": False, "otp": None, "sms": None}
-
-    except httpx.ReadTimeout:
-        print(f"Fetch number error: ReadTimeout for range {range_str}. Server took too long to respond.")
-    except Exception as e:
-        print(f"Fetch number error: {e}")
-    return None
-
-async def fast_allocate_number_multi(query, context, ranges_list, sid):
-    """
-    Optimized method that shows an immediate loading status in the UI as soon as the user clicks,
-    reducing confusion while allocating a number.
-    """
+async def fast_allocate_number(query, context, service, country):
     uid = query.from_user.id
 
     if is_user_banned(uid):
         await query.message.edit_text(BANNED_MSG)
         return
 
-    # Immediate user feedback loading to avoid confusion while the number is being allocated
     try:
         await query.message.edit_text(
             f"{pe('🎲')} <b>ALLOCATING YOUR NUMBER</b> {pe('🎲')}\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{pe('🪐')} <i>Searching active pool... Please wait.</i>",
+            f"{pe('🪐')} <i>Requesting a number from the panel API... Please wait.</i>",
             parse_mode="HTML"
         )
     except Exception as e:
         print(f"Edit loading state error: {e}")
 
-    res = None
-    successful_range = None
-    for r_text in ranges_list:
-        try:
-            res = await fetch_number_async(r_text)
-            if res and res.get("number"):
-                successful_range = r_text
-                break
-        except Exception as e:
-            print(f"Error trying range {r_text}: {e}")
-            continue
-
-    if not res or not res.get("number"):
+    result = await request_panel_number(service, country)
+    if not result.get("ok"):
+        error_text = html.escape(str(result.get("error") or "No number available."))
         try:
             await query.message.edit_text(
-                f"{pe('💔')} <b>No number found.</b>\n\n"
-                f"<blockquote>{pe('❗️')} There is no number available in this range/country right now, or the server is busy.\n"
+                f"{pe('💔')} <b>No number available.</b>\n\n"
+                f"<blockquote>{pe('❗️')} {error_text}\n"
                 "Try another service or country.</blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     ui_ibtn("🔙 BACK", callback_data="back_services", style="danger")
                 ]])
             )
-        except:
+        except Exception:
             pass
         return
 
-    clean_num = normalize_number(res["number"])
+    clean_num = normalize_number(result["number"])
+    service_display = str(service.get("sid") or service.get("name") or "SERVICE")
+    country_flag = str(country.get("flag") or "🌍")
+    country_name = str(country.get("name") or country.get("country") or "Unknown")
+    if not clean_num:
+        try:
+            await query.message.edit_text(f"{pe('❌')} <b>Invalid number returned by panel API.</b>", parse_mode="HTML")
+        except Exception:
+            pass
+        return
+
     add_number_taken(uid, 1)
-    last_range[uid] = successful_range
-    active_numbers[clean_num] = {"uid": uid, "range": successful_range, "timestamp": datetime.now()}
-    save_number_range_info(uid, clean_num, successful_range)
+    last_selection[uid] = {"service": service, "country": country}
+    active_numbers[clean_num] = {
+        "uid": uid,
+        "service": service_display,
+        "country_flag": country_flag,
+        "country_name": country_name,
+        "rental_id": result.get("rental_id", ""),
+        "timestamp": datetime.now(),
+    }
+    save_number_range_info(uid, clean_num, "")
 
-    country_flag, country_name = get_country_info(clean_num)
-
-    if res.get("otp_now") and res.get("otp"):
-        otp_safe = html.escape(str(res["otp"]))
-        sms_safe  = html.escape(str(res.get("sms") or ""))
+    if result.get("otp"):
+        otp_safe = html.escape(str(result["otp"]))
+        sms_safe = html.escape(str(result.get("sms") or ""))
         add_otp_received(uid)
         text = (
             f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
-            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(country_name)}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{html.escape(str(successful_range))}</code></blockquote>\n"
+            f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
+            f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n"
             f"<blockquote>🔑 OTP: <code>{otp_safe}</code></blockquote>"
             + (f"\n<blockquote>📩 SMS: <code>{sms_safe}</code></blockquote>" if sms_safe else "")
@@ -1602,14 +1817,14 @@ async def fast_allocate_number_multi(query, context, ranges_list, sid):
     else:
         text = (
             f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
-            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(country_name)}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{html.escape(str(successful_range))}</code></blockquote>\n"
+            f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
+            f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n\n"
             f"<b>{pe('🌙')} SMS STATUS: ⏳ WAITING...</b>"
         )
 
     keyboard = InlineKeyboardMarkup([
-        [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
+        [ui_ibtn("🔄 SAME COUNTRY", callback_data="same_range", style="primary")],
         [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
     ])
     try:
@@ -1622,7 +1837,7 @@ async def worker():
         task = await request_queue.get()
         try:
             if task['type'] == 'process_numbers':
-                await process_numbers(task['update'], task['context'], task['range_text'], task['count'])
+                await process_numbers(task['update'], task['context'], task['service'], task['country'], task.get('count', 1))
             elif task['type'] == 'auto_number':
                 await process_auto_number(task['update'], task['context'], task['range_text'])
         except Exception as e:
@@ -1632,6 +1847,45 @@ async def worker():
 
 # ==================== AUTO NUMBER FROM LINK / DEEP LINK ====================
 
+def _country_from_display(country_display):
+    display = str(country_display or "").strip()
+    match = re.match(r'^([^\w\s]*)\s*(.*)$', display)
+    if match:
+        flag = match.group(1).strip() or "🌍"
+        name = match.group(2).strip() or "Unknown"
+    else:
+        flag, name = "🌍", display or "Unknown"
+    return {
+        "name": name,
+        "code": name,
+        "api_value": name.lower(),
+        "flag": flag,
+        "count": None,
+        "source": "local",
+    }
+
+def resolve_range_selection(range_text):
+    target = str(range_text or "").strip().upper()
+    if not target:
+        return None
+    for svc in load_custom_services():
+        sid = str(svc.get("sid", "")).strip()
+        if not sid:
+            continue
+        for range_item in svc.get("ranges", []):
+            r_text = str(range_item.get("range", "")).strip().upper()
+            if r_text == target:
+                service = {
+                    "sid": sid,
+                    "name": sid,
+                    "api_value": sid.lower(),
+                    "count": None,
+                    "source": "local",
+                }
+                country = _country_from_display(range_item.get("country", ""))
+                return {"service": service, "country": country}
+    return None
+
 async def process_auto_number(update, context, range_text):
     uid = update.effective_user.id
     chat_id = update.effective_chat.id
@@ -1640,61 +1894,25 @@ async def process_auto_number(update, context, range_text):
         await context.bot.send_message(chat_id=chat_id, text=BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    status_msg = await context.bot.send_message(chat_id=chat_id, text=f"{pe('🪐')} <b>SEARCHING...</b>")
+    selection = resolve_range_selection(range_text)
+    if not selection:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=(
+                f"{pe('💔')} <b>This range link is no longer supported.</b>\n\n"
+                f"<blockquote>{pe('❗️')} The panel API now uses service and country instead of ranges.\n"
+                "Tap GET NUMBER to choose a service and country.</blockquote>"
+            ),
+            parse_mode="HTML",
+            reply_markup=main_keyboard(uid)
+        )
+        return
 
-    try:
-        res = await fetch_number_async(range_text)
-        if not res:
-            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
-            return
-
-        generated_num = normalize_number(res["number"]) if res else None
-        if not generated_num:
-            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
-            return
-
-        add_number_taken(uid, 1)
-        last_range[uid] = range_text
-        active_numbers[generated_num] = {"uid": uid, "range": range_text, "timestamp": datetime.now()}
-        save_number_range_info(uid, generated_num, range_text)
-
-        country_flag, country_name = get_country_info(generated_num)
-
-        if res.get("otp_now") and res.get("otp"):
-            instant_otp = html.escape(str(res["otp"]))
-            instant_sms = html.escape(str(res.get("sms") or ""))
-            add_otp_received(uid)
-            final_text = (
-                f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
-                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
-                f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
-                f"<blockquote>📞 NUMBER: <code>+{generated_num}</code></blockquote>\n\n"
-                f"<blockquote>🔑 OTP: <code>{instant_otp}</code></blockquote>\n"
-                + (f"<blockquote>📩 SMS: <code>{instant_sms}</code></blockquote>\n" if instant_sms else "")
-                + f"\n<b>{pe('🌟')} OTP RECEIVED INSTANTLY!</b>"
-            )
-        else:
-            final_text = (
-                f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
-                f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
-                f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
-                f"<blockquote>📞 NUMBER: <code>+{generated_num}</code></blockquote>\n\n"
-                f"<b>{pe('🌙')} SMS STATUS: ⏳ WAITING...</b>"
-            )
-
-        keyboard = InlineKeyboardMarkup([
-            [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
-            [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
-        ])
-        await status_msg.edit_text(final_text, parse_mode="HTML", reply_markup=keyboard)
-
-    except Exception as e:
-        print(f"Auto Number Error: {e}")
-        await status_msg.edit_text(f"{pe('❌')} <b>Error:</b> <code>{html.escape(str(e))}</code>")
+    await process_numbers(update, context, selection["service"], selection["country"], 1)
 
 # ==================== USER PANEL — PROCESS NUMBERS ====================
 
-async def process_numbers(update_or_query, context, range_text, count):
+async def process_numbers(update_or_query, context, service, country, count=1):
     if isinstance(update_or_query, Update) and update_or_query.callback_query:
         uid = update_or_query.callback_query.from_user.id
         chat_id = update_or_query.callback_query.message.chat_id
@@ -1706,38 +1924,63 @@ async def process_numbers(update_or_query, context, range_text, count):
         await context.bot.send_message(chat_id=chat_id, text=BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    status_msg = await context.bot.send_message(chat_id=chat_id, text=f"{pe('🪐')} <b>SEARCHING . . .</b>")
+    status_msg = await context.bot.send_message(
+        chat_id=chat_id,
+        text=f"{pe('🪐')} <b>REQUESTING YOUR NUMBER . . .</b>",
+        parse_mode="HTML"
+    )
 
     try:
-        add_number_taken(uid, count)
-        last_range[uid] = range_text
+        count = max(1, min(int(count or 1), 5))
+        results = []
+        errors = []
+        for _ in range(count):
+            result = await request_panel_number(service, country)
+            if result.get("ok"):
+                results.append(result)
+            else:
+                errors.append(str(result.get("error") or "Number request failed"))
 
-        tasks = [fetch_number_async(range_text) for _ in range(count)]
-        results = await asyncio.gather(*tasks)
-        valid_results = [r for r in results if r and r.get("number")]
-
-        if not valid_results:
-            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
+        if not results:
+            error_text = html.escape(errors[0] if errors else "No number available.")
+            await status_msg.edit_text(
+                f"{pe('💔')} <b>NO NUMBERS FOUND.</b>\n\n"
+                f"<blockquote>{pe('❗️')} {error_text}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=main_keyboard(uid)
+            )
             return
+
+        add_number_taken(uid, len(results))
+        last_selection[uid] = {"service": service, "country": country}
+        service_display = str(service.get("sid") or service.get("name") or "SERVICE")
+        country_flag = str(country.get("flag") or "🌍")
+        country_name = str(country.get("name") or country.get("country") or "Unknown")
 
         num_entries = []
-        for r in valid_results:
-            clean_num = normalize_number(r["number"])
-            if clean_num:
-                active_numbers[clean_num] = {"uid": uid, "range": range_text, "timestamp": datetime.now()}
-                save_number_range_info(uid, clean_num, range_text)
-                num_entries.append({
-                    "num":     clean_num,
-                    "otp_now": r.get("otp_now", False),
-                    "otp":     r.get("otp"),
-                    "sms":     r.get("sms"),
-                })
+        for result in results:
+            clean_num = normalize_number(result["number"])
+            if not clean_num:
+                continue
+            active_numbers[clean_num] = {
+                "uid": uid,
+                "service": service_display,
+                "country_flag": country_flag,
+                "country_name": country_name,
+                "rental_id": result.get("rental_id", ""),
+                "timestamp": datetime.now(),
+            }
+            save_number_range_info(uid, clean_num, "")
+            num_entries.append({
+                "num": clean_num,
+                "otp_now": bool(result.get("otp")),
+                "otp": result.get("otp"),
+                "sms": result.get("sms"),
+            })
 
         if not num_entries:
-            await status_msg.edit_text(f"{pe('❌')} <b>NO NUMBERS FOUND. TRY A VALID RANGE.</b>")
+            await status_msg.edit_text(f"{pe('❌')} <b>NO VALID NUMBERS RETURNED BY THE PANEL API.</b>", parse_mode="HTML")
             return
-
-        country_flag, country_name = get_country_info(num_entries[0]["num"])
 
         num_lines = []
         for entry in num_entries:
@@ -1757,18 +2000,18 @@ async def process_numbers(update_or_query, context, range_text, count):
 
         num_list_text = "\n".join(num_lines)
         any_instant = any(e["otp_now"] and e["otp"] for e in num_entries)
-        sms_status = "✅ OTP RECEIVED INSTANTLY!" if any_instant else "📩 SMS STATUS: ⏳ WAITING..."
+        sms_status = "OTP RECEIVED INSTANTLY!" if any_instant else "SMS STATUS: ⏳ WAITING..."
 
         final_text = (
             f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
-            f"<blockquote>🌍 COUNTRY: <code>{country_flag} {html.escape(str(country_name))}</code></blockquote>\n"
-            f"<blockquote>📶 RANGE: <code>{html.escape(str(range_text))}</code></blockquote>\n\n"
+            f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
+            f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n\n"
             f"{num_list_text}\n\n"
             f"<b>{pe('🌟') if any_instant else pe('🌙')} {html.escape(sms_status)}</b>"
         )
 
         keyboard = InlineKeyboardMarkup([
-            [ui_ibtn("🔄 SAME RANGE", callback_data="same_range", style="primary")],
+            [ui_ibtn("🔄 SAME COUNTRY", callback_data="same_range", style="primary")],
             [ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")]
         ])
 
@@ -1776,7 +2019,7 @@ async def process_numbers(update_or_query, context, range_text, count):
 
     except Exception as e:
         print(f"Process Number Error: {e}")
-        await status_msg.edit_text(f"{pe('❌')} <b>System Error:</b> <code>{html.escape(str(e))}</code>")
+        await status_msg.edit_text(f"{pe('❌')} <b>System Error:</b> <code>{html.escape(str(e))}</code>", parse_mode="HTML")
 
 # ==================== REFER AND EARN SECTION ====================
 
@@ -3132,25 +3375,25 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         idx = int(data.replace("svc_", ""))
         services = context.user_data.get("la_services", [])
         if not services:
-            services = load_custom_services()
+            services = await get_services_for_user()
             context.user_data["la_services"] = services
         if idx >= len(services):
             await query.answer("Service not found. Please try again.", show_alert=True)
             return
 
         svc = services[idx]
-        sid = svc.get("sid", "Service")
-        ranges = svc.get("ranges", [])
-
-        if not ranges:
-            await query.answer("No ranges available for this service.", show_alert=True)
+        sid = svc.get("sid") or svc.get("name") or "Service"
+        countries = await get_countries_for_user(svc)
+        if not countries:
+            await query.answer("No countries available for this service.", show_alert=True)
             return
 
         context.user_data["la_svc_idx"] = idx
+        context.user_data["la_service"] = svc
         context.user_data["la_sid"] = sid
-        context.user_data["la_ranges"] = ranges
+        context.user_data["la_countries"] = countries
 
-        keyboard = _build_countries_keyboard(ranges, idx)
+        keyboard = _build_countries_keyboard(countries)
         await query.message.edit_text(
             f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
             f"<blockquote>📱 Service: <b>{html.escape(str(sid))}</b></blockquote>\n"
@@ -3160,45 +3403,32 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # RANGE SELECT CALLBACK
-    if data.startswith("rng_"):
-        idx = int(data.replace("rng_", ""))
-        ranges = context.user_data.get("la_ranges", [])
-        if idx >= len(ranges):
-            await query.answer("Range not found. Please try again.", show_alert=True)
+    # COUNTRY SELECT CALLBACK (ctr_; rng_ kept for older messages)
+    if data.startswith("ctr_") or data.startswith("rng_"):
+        try:
+            idx = int(data.replace("ctr_", "").replace("rng_", ""))
+        except ValueError:
+            await query.answer("Country not found. Please try again.", show_alert=True)
+            return
+        countries = context.user_data.get("la_countries", [])
+        if idx >= len(countries):
+            await query.answer("Country not found. Please try again.", show_alert=True)
             return
 
-        range_item = ranges[idx]
-        target_country = range_item.get("country", "")
-        if not target_country:
-            r_text = range_item.get("range", "")
-            prefix = re.sub(r'[xX]+$', '', str(r_text)).strip()
-            prefix_clean = re.sub(r'\D', '', prefix)
-            flag, cname = get_country_info(prefix_clean)
-            target_country = f"{flag} {cname}"
-
-        all_country_ranges = []
-        target_clean = clean_country_display(target_country)
-        for r_item in ranges:
-            c_disp = r_item.get("country", "")
-            if not c_disp:
-                pref = re.sub(r'[xX]+$', '', str(r_item.get("range", ""))).strip()
-                pref_cl = re.sub(r'\D', '', pref)
-                flg, cn = get_country_info(pref_cl)
-                c_disp = f"{flg} {cn}"
-            if clean_country_display(c_disp) == target_clean:
-                all_country_ranges.append(r_item.get("range", ""))
-
-        sid = context.user_data.get("la_sid", "")
-
-        asyncio.create_task(fast_allocate_number_multi(query, context, all_country_ranges, sid))
+        country = countries[idx]
+        service = context.user_data.get("la_service") or {
+            "sid": context.user_data.get("la_sid", "SERVICE"),
+            "name": context.user_data.get("la_sid", "SERVICE"),
+            "api_value": context.user_data.get("la_sid", "SERVICE"),
+        }
+        asyncio.create_task(fast_allocate_number(query, context, service, country))
         return
 
     # BACK TO SERVICES
     if data == "back_services":
-        services = load_custom_services()
+        services = await get_services_for_user()
         if not services:
-            await query.message.edit_text(f"{pe('❌')} <b>Could not load services.</b>")
+            await query.message.edit_text(f"{pe('💔')} <b>No services are available right now.</b>", parse_mode="HTML")
             return
         context.user_data["la_services"] = services
         keyboard = _build_services_keyboard(services)
@@ -3210,17 +3440,17 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # SAME RANGE
+    # SAME COUNTRY / SERVICE
     if data == "same_range":
-        r_text = last_range.get(uid)
-        if r_text:
+        selection = last_selection.get(uid)
+        if selection:
             try:
                 await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup([[
                     ui_ibtn("📢 OTP GROUP", url=OTP_GROUP_LINK, style="primary")
                 ]]))
-            except:
+            except Exception:
                 pass
-            await process_numbers(update, context, r_text, 1)
+            await process_numbers(update, context, selection["service"], selection["country"], 1)
         return
 
     # WITHDRAW CALLBACKS

@@ -34,7 +34,7 @@
 
 | Feature | Description |
 | :--- | :--- |
-| 📞 **Get Number** | Request numbers from the OTP panel and receive incoming codes in Telegram. |
+| 📞 **Get Number** | Request numbers from the Number Panel API using live services and countries, then receive OTP codes in Telegram. |
 | 🔐 **OTP Monitor** | Background monitor loop watches for new OTPs and processes them automatically. |
 | 💰 **Balance** | Check current balance and account activity from the bot menu. |
 | 👥 **Refer & Earn** | Share a referral link and track referral counts. |
@@ -96,6 +96,8 @@ python bot.py
 | `PANEL_LINK` | Optional | `SUPPORT_LINK` | URL for the **PANEL** button. Alias: `PANEL`. |
 | `SUPPORT_LINK` | Optional | `https://t.me/MinoXSupport0` | URL for the **SUPPORT** button. |
 | `DEVELOPER_LINK` | Optional | `SUPPORT_LINK` | URL for the **DEVELOPER** button. |
+| `PANEL_API_BASE` | Optional | `https://api.numberpanel.tech` | Base URL for the Number Panel API. |
+| `MONITOR_INTERVAL` | Optional | `2.0` | Seconds between OTP monitor polls. |
 
 > [!TIP]
 > Set `OTP_GROUP`, `CHANNEL`, and `PANEL` to direct URLs if you prefer the short variable names. Use `OTP_GROUP_ID` for the numeric group chat ID that receives OTP alerts.
@@ -113,6 +115,7 @@ python bot.py
 | `requirements.txt` | Pinned Python dependencies. |
 | `Procfile` | Worker start command. |
 | `railway.json` | Nixpacks build and deploy configuration. |
+| `custom_services.json` | Fallback services/countries/ranges used when the live API returns no inventory and for range deep links. |
 | `.gitignore` | Keeps runtime data and secrets out of Git. |
 | `README.md` | Project documentation. |
 
@@ -122,7 +125,21 @@ python bot.py
 
 Admin access is controlled by `ADMINS`. The default admin ID is `8334581306`; set `ADMINS=123456789,987654321` in Railway to allow multiple admins.
 
-### Add a service
+### Panel API behavior
+
+The bot now uses the current Number Panel API:
+
+- `GET /api/services` — lists available services and counts.
+- `GET /api/countries?service=NAME` — lists available countries for a service.
+- `POST /api/request_number` — requests a number with `{"service": "...", "country": "..."}`.
+- `GET /api/my_otps` and `GET /api/my_numbers` — monitor active numbers and OTP history.
+- `GET /api/latest_otp?number=...` — checks the latest OTP for one number.
+
+The legacy `/api/getnumber` and `/api/success_otp` endpoints are not used.
+
+### Add a local fallback service
+
+Local entries are used when the live API returns no services or countries, and they also power range deep links.
 
 1. Open **⚙️ ADMIN PANEL ⚙️** from the main reply keyboard.
 2. Tap **🛠️ MANAGE SERVICES**.
@@ -130,7 +147,7 @@ Admin access is controlled by `ADMINS`. The default admin ID is `8334581306`; se
 4. Send the service name, for example `FACEBOOK`.
 5. The service is created and the Manage Services menu returns.
 
-### Add a range (number prefix)
+### Add a fallback range (number prefix)
 
 1. In **MANAGE SERVICES**, tap the service button, for example **📁 FACEBOOK**.
 2. Tap **➕ ADD RANGE**.
@@ -140,7 +157,7 @@ Admin access is controlled by `ADMINS`. The default admin ID is `8334581306`; se
 
 ### Add multiple ranges or numbers
 
-The admin panel accepts one range per submission. There is no bulk-add screen and no screen for adding individual phone numbers. To add multiple ranges, repeat **➕ ADD RANGE** for each range pattern. The panel API supplies the actual numbers from those ranges when users request them.
+The admin panel accepts one range per submission. The live API allocates by service and country, not by range, so these local ranges are only a fallback and deep-link helper. Each user request currently allocates one number at a time.
 
 ### Manage countries and ranges
 
@@ -154,7 +171,40 @@ The admin panel accepts one range per submission. There is no bulk-add screen an
 
 ### How users get numbers
 
-Users tap **📞 GET NUMBER**, choose a service and country, and the bot requests a number from the panel API using the matching range. In the current code, each user request allocates one number at a time.
+Users tap **📞 GET NUMBER**, choose a service, then choose a country. The bot calls `POST /api/request_number` with the selected service and country. The background monitor polls `/api/my_otps` for OTP history and falls back to `/api/my_numbers` if needed. In the current code, each user request allocates one number at a time.
+
+### How to get working services, countries, and ranges
+
+Use the panel API directly with your `API_KEY`:
+
+```bash
+# List live services
+curl -H "Authorization: Bearer $API_KEY" https://api.numberpanel.tech/api/services
+
+# List live countries for one service
+curl -H "Authorization: Bearer $API_KEY" "https://api.numberpanel.tech/api/countries?service=whatsapp"
+
+# Request a number
+curl -X POST https://api.numberpanel.tech/api/request_number \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"service":"whatsapp","country":"random"}'
+
+# Check the latest OTP for a number
+curl -H "Authorization: Bearer $API_KEY" "https://api.numberpanel.tech/api/latest_otp?number=+18005550192"
+
+# List active numbers and OTP history
+curl -H "Authorization: Bearer $API_KEY" https://api.numberpanel.tech/api/my_numbers
+curl -H "Authorization: Bearer $API_KEY" "https://api.numberpanel.tech/api/my_otps?limit=50"
+```
+
+The live API uses service and country names. It does not return a range list. For the bot's local fallback file, ranges can be derived from the public live OTP feed:
+
+```bash
+curl "https://api.numberpanel.tech/api/otp?count=200"
+```
+
+Take a live number such as `249112886868`, keep its prefix, and replace the last three digits with `XXX` to get `249112886XXX`. Group that range under the matching service and country. The included `custom_services.json` was built from the live feed and currently contains WhatsApp, TikTok, Facebook, IMO, and Telegram ranges.
 
 ---
 
@@ -189,6 +239,8 @@ export OTP_GROUP_LINK="https://t.me/your_otp_group"
 export CHANNEL_LINK="https://t.me/your_channel"
 export PANEL_LINK="https://t.me/your_panel"
 export SUPPORT_LINK="https://t.me/your_support"
+export PANEL_API_BASE="https://api.numberpanel.tech"
+export MONITOR_INTERVAL="2.0"
 
 python bot.py
 ```
@@ -203,6 +255,7 @@ python bot.py
 ├── requirements.txt
 ├── Procfile
 ├── railway.json
+├── custom_services.json
 ├── README.md
 └── .gitignore
 ```
