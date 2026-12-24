@@ -15,12 +15,11 @@ from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, Con
 # ==================== CONFIG SECTION ====================
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-API_KEY = os.environ.get("API_KEY", "").strip()
+DEFAULT_API_KEY = "np_live_pLV988Vhrmn5V1lUI-lHraBzXZbNipRpqOqucHu9nwc"
+API_KEY = (os.environ.get("API_KEY") or DEFAULT_API_KEY).strip()
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN environment variable is required.")
-if not API_KEY:
-    raise RuntimeError("API_KEY environment variable is required.")
 
 BASE_URL = "https://numberpanel.tech/api/otp?count=200"           # প্যানেল ডোমেন
 
