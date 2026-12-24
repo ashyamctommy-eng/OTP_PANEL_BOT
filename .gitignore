@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+users.json
+paid_sms.json
+user_stats.json
+referral_data.json
+banned_users.json
+withdraw_requests.json
+activity_logs.json
+datarange.json
+custom_services.json
