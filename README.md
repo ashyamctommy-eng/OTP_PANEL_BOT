@@ -34,7 +34,7 @@
 
 | Feature | Description |
 | :--- | :--- |
-| 📞 **Get Number** | Request numbers from the Number Panel API using live services and countries, then receive OTP codes in Telegram. |
+| 📞 **Get Number** | Request numbers from the Number Panel API using live services and countries, with a live OTP-feed fallback when the API has no rental inventory. |
 | 🔐 **OTP Monitor** | Background monitor loop watches for new OTPs and processes them automatically. |
 | 💰 **Balance** | Check current balance and account activity from the bot menu. |
 | 👥 **Refer & Earn** | Share a referral link and track referral counts. |
@@ -134,8 +134,9 @@ The bot now uses the current Number Panel API:
 - `POST /api/request_number` — requests a number with `{"service": "...", "country": "..."}`.
 - `GET /api/my_otps` and `GET /api/my_numbers` — monitor active numbers and OTP history.
 - `GET /api/latest_otp?number=...` — checks the latest OTP for one number.
+- `GET /api/otp?count=200` — public live OTP feed used as a fallback when `request_number` has no inventory.
 
-The legacy `/api/getnumber` and `/api/success_otp` endpoints are not used.
+The legacy `/api/getnumber` and `/api/success_otp` endpoints are not used. The feed fallback follows the same number-feed/OTP-monitor pattern used by the attached `loveportal.py` source: it picks a live number from the public feed, returns the number and latest OTP, then keeps polling the feed for new OTPs.
 
 ### Add a local fallback service
 
@@ -171,7 +172,7 @@ The admin panel accepts one range per submission. The live API allocates by serv
 
 ### How users get numbers
 
-Users tap **📞 GET NUMBER**, choose a service, then choose a country. The bot calls `POST /api/request_number` with the selected service and country. The background monitor polls `/api/my_otps` for OTP history and falls back to `/api/my_numbers` if needed. In the current code, each user request allocates one number at a time.
+Users tap **📞 GET NUMBER**, choose a service, then choose a country. The bot first calls `POST /api/request_number` with the selected service and country. If the panel API has no inventory for that selection, the bot falls back to a live number from the public `/api/otp?count=200` feed and returns its latest OTP. The background monitor polls `/api/my_otps`, falls back to `/api/my_numbers`, and also watches the public feed for new OTPs on feed-sourced numbers. In the current code, each user request allocates one number at a time.
 
 ### How to get working services, countries, and ranges
 

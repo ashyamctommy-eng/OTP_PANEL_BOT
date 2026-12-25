@@ -398,12 +398,18 @@ def is_referral_request(param):
 def extract_link_and_otp(full_sms):
     if not full_sms:
         return None, None
-    otp_match = re.search(r'\b\d{4,8}\b', full_sms)
-    otp = otp_match.group(0) if otp_match else None
-    
-    link_match = re.search(r'https?://[^\s]+', full_sms)
+    text = str(full_sms)
+    otp = None
+    split_match = re.search(r'\b(\d{3})[- ](\d{3})\b', text)
+    if split_match:
+        otp = split_match.group(1) + split_match.group(2)
+    else:
+        otp_match = re.search(r'\b\d{4,8}\b', text)
+        otp = otp_match.group(0) if otp_match else None
+
+    link_match = re.search(r'https?://[^\s]+', text)
     link = link_match.group(0) if link_match else None
-    
+
     return otp, link
 
 def numbers_match(num1, num2):
@@ -1611,8 +1617,118 @@ async def request_panel_number(service, country):
         "rental_id": str(_first_api_value(payload, ["rental_id", "id", "uuid"], default="") or ""),
         "otp": _first_api_value(payload, ["otp", "otp_code", "code"]),
         "sms": str(_first_api_value(payload, ["sms", "message", "text"], default="") or ""),
+        "source": "panel",
         "raw": data,
     }
+
+def _normalize_live_feed_entry(item):
+    if isinstance(item, list) and len(item) >= 5:
+        raw_service, raw_number, raw_message, raw_timestamp, raw_country = item[:5]
+    elif isinstance(item, dict):
+        raw_service = _first_api_value(item, ["service", "service_name", "app"], default="")
+        raw_number = _first_api_value(item, ["number", "phone", "full_number"], default="")
+        raw_message = _first_api_value(item, ["message", "sms", "text", "full_sms"], default="")
+        raw_timestamp = _first_api_value(item, ["timestamp", "time", "date", "created_at"], default="")
+        raw_country = _first_api_value(item, ["country", "country_name"], default="")
+    else:
+        return None
+    digits = normalize_number(raw_number)
+    if not digits:
+        return None
+    message = html.unescape(str(raw_message or ""))
+    otp_code, link = extract_link_and_otp(message)
+    flag, detected_country = get_country_info(digits)
+    feed_country = re.sub(r'^[^\w\s]+\s*', '', str(raw_country or '')).strip()
+    country_name = detected_country if detected_country != "Unknown" else (feed_country or "Unknown")
+    if country_name == "Unknown":
+        flag = "🌐"
+    return {
+        "service": str(raw_service or "").strip(),
+        "number": digits,
+        "message": message,
+        "timestamp": str(raw_timestamp or ""),
+        "country_flag": flag,
+        "country_name": country_name,
+        "otp": otp_code or "",
+        "link": link or "",
+        "raw": item,
+    }
+
+def _service_matches(feed_service, selected_service):
+    left = re.sub(r'[^a-z0-9]', '', str(feed_service or '').lower())
+    right = re.sub(r'[^a-z0-9]', '', str(selected_service or '').lower())
+    if not right or right in ("smsservice", "any"):
+        return True
+    if not left:
+        return False
+    return left == right or left in right or right in left
+
+def _country_matches(feed_country, selected_country):
+    left = clean_country_display(feed_country)
+    right = clean_country_display(selected_country)
+    if not right:
+        return True
+    if left == right:
+        return True
+    aliases = {
+        "drc": "democraticrepublicofcongo",
+        "drcongo": "democraticrepublicofcongo",
+        "democraticrepublicofcongo": "democraticrepublicofcongo",
+        "thedemocraticrepublicofcongo": "democraticrepublicofcongo",
+        "congo": "congo",
+        "cotedivoire": "ivorycoast",
+        "ivorycoast": "ivorycoast",
+        "uk": "unitedkingdom",
+        "unitedkingdom": "unitedkingdom",
+        "usa": "unitedstates",
+        "unitedstates": "unitedstates",
+        "uae": "unitedarabemirates",
+        "unitedarabemirates": "unitedarabemirates",
+    }
+    left_key = re.sub(r'[^a-z0-9]', '', left)
+    right_key = re.sub(r'[^a-z0-9]', '', right)
+    left_key = aliases.get(left_key, left_key)
+    right_key = aliases.get(right_key, right_key)
+    return left_key == right_key or left_key in right_key or right_key in left_key
+
+async def fetch_live_feed_entries(count=200):
+    data = await _panel_get("/api/otp", {"count": count})
+    if data is None:
+        return None
+    items = _extract_api_items(data, ["data", "otp", "otps", "entries"]) or []
+    entries = []
+    for item in items:
+        normalized = _normalize_live_feed_entry(item)
+        if normalized:
+            entries.append(normalized)
+    return entries
+
+async def fetch_live_feed_number(service, country, exclude=None):
+    entries = await fetch_live_feed_entries(count=200)
+    if not entries:
+        return None
+    exclude_set = set(active_numbers.keys())
+    if exclude:
+        exclude_set.update(exclude)
+    service_name = service.get("sid") or service.get("name") or service.get("api_value") or ""
+    country_name = country.get("name") or country.get("country") or ""
+    candidates = []
+    for entry in entries:
+        if not _service_matches(entry.get("service", ""), service_name):
+            continue
+        if country_name and not _country_matches(entry.get("country_name", ""), country_name):
+            continue
+        if entry.get("number") in exclude_set:
+            continue
+        candidates.append(entry)
+    if not candidates and country_name:
+        for entry in entries:
+            if _service_matches(entry.get("service", ""), service_name) and entry.get("number") not in exclude_set:
+                candidates.append(entry)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda entry: entry.get("timestamp", ""), reverse=True)
+    return random.choice(candidates[:10])
 
 # ==================== AUTO OTP MONITOR SECTION ====================
 
@@ -1628,6 +1744,21 @@ async def monitor_loop(app):
                         normalized = _normalize_otp_item(entry)
                         if normalized and normalized.get("otp"):
                             otps.append(normalized)
+                else:
+                    otps = list(otps)
+
+                feed_entries = await fetch_live_feed_entries(count=200)
+                for entry in feed_entries or []:
+                    if entry.get("otp"):
+                        otps.append({
+                            "number": entry.get("number", ""),
+                            "otp": entry.get("otp") or None,
+                            "message": entry.get("message", ""),
+                            "timestamp": entry.get("timestamp", ""),
+                            "service": entry.get("service", ""),
+                            "otp_id": "",
+                            "source": "live_feed",
+                        })
 
                 if otps:
                     paid_data = load_data(PAID_SMS_FILE)
@@ -1649,6 +1780,14 @@ async def monitor_loop(app):
                             if numbers_match(num, active_num):
                                 matched_key = active_num
                                 break
+
+                        if matched_key is not None:
+                            details = active_numbers[matched_key]
+                            if (details.get("source") == "live_feed" and
+                                    otp.get("source") == "live_feed" and
+                                    details.get("feed_timestamp") and
+                                    str(otp.get("timestamp", "")) <= str(details.get("feed_timestamp", ""))):
+                                continue
 
                         if (matched_key is not None and
                                 sms_key not in paid_keys_set and
@@ -1763,6 +1902,18 @@ async def fast_allocate_number(query, context, service, country):
 
     result = await request_panel_number(service, country)
     if not result.get("ok"):
+        feed_entry = await fetch_live_feed_number(service, country)
+        if feed_entry:
+            result = {
+                "ok": True,
+                "number": feed_entry.get("number", ""),
+                "rental_id": "",
+                "otp": feed_entry.get("otp") or None,
+                "sms": feed_entry.get("message") or "",
+                "source": "live_feed",
+                "feed_timestamp": feed_entry.get("timestamp", ""),
+            }
+    if not result.get("ok"):
         error_text = html.escape(str(result.get("error") or "No number available."))
         try:
             await query.message.edit_text(
@@ -1797,18 +1948,27 @@ async def fast_allocate_number(query, context, service, country):
         "country_flag": country_flag,
         "country_name": country_name,
         "rental_id": result.get("rental_id", ""),
+        "source": result.get("source", "panel"),
+        "feed_timestamp": result.get("feed_timestamp", ""),
         "timestamp": datetime.now(),
     }
     save_number_range_info(uid, clean_num, "")
 
+    source_label = "Live OTP feed" if result.get("source") == "live_feed" else "Number Panel API"
     if result.get("otp"):
         otp_safe = html.escape(str(result["otp"]))
         sms_safe = html.escape(str(result.get("sms") or ""))
         add_otp_received(uid)
+        if result.get("source") == "live_feed":
+            paid_data = load_data(PAID_SMS_FILE)
+            feed_key = f"{clean_num}_{result.get('otp')}_{result.get('feed_timestamp', '')}_{result.get('sms', '')}"
+            paid_data[feed_key] = {"uid": uid, "otp": result.get("otp")}
+            save_data(paid_data, PAID_SMS_FILE)
         text = (
             f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
             f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
             f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n"
+            f"<blockquote>📡 SOURCE: <code>{source_label}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n"
             f"<blockquote>🔑 OTP: <code>{otp_safe}</code></blockquote>"
             + (f"\n<blockquote>📩 SMS: <code>{sms_safe}</code></blockquote>" if sms_safe else "")
@@ -1819,6 +1979,7 @@ async def fast_allocate_number(query, context, service, country):
             f"{pe('✨')} <b>YOUR NUMBER</b> {pe('✨')}\n\n"
             f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
             f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n"
+            f"<blockquote>📡 SOURCE: <code>{source_label}</code></blockquote>\n"
             f"<blockquote>📞 NUMBER: <code>+{clean_num}</code></blockquote>\n\n"
             f"<b>{pe('🌙')} SMS STATUS: ⏳ WAITING...</b>"
         )
@@ -1934,9 +2095,25 @@ async def process_numbers(update_or_query, context, service, country, count=1):
         count = max(1, min(int(count or 1), 5))
         results = []
         errors = []
+        picked_numbers = set()
         for _ in range(count):
             result = await request_panel_number(service, country)
+            if not result.get("ok"):
+                feed_entry = await fetch_live_feed_number(service, country, exclude=picked_numbers)
+                if feed_entry:
+                    result = {
+                        "ok": True,
+                        "number": feed_entry.get("number", ""),
+                        "rental_id": "",
+                        "otp": feed_entry.get("otp") or None,
+                        "sms": feed_entry.get("message") or "",
+                        "source": "live_feed",
+                        "feed_timestamp": feed_entry.get("timestamp", ""),
+                    }
             if result.get("ok"):
+                clean_candidate = normalize_number(result.get("number", ""))
+                if clean_candidate:
+                    picked_numbers.add(clean_candidate)
                 results.append(result)
             else:
                 errors.append(str(result.get("error") or "Number request failed"))
@@ -1968,14 +2145,22 @@ async def process_numbers(update_or_query, context, service, country, count=1):
                 "country_flag": country_flag,
                 "country_name": country_name,
                 "rental_id": result.get("rental_id", ""),
+                "source": result.get("source", "panel"),
+                "feed_timestamp": result.get("feed_timestamp", ""),
                 "timestamp": datetime.now(),
             }
             save_number_range_info(uid, clean_num, "")
+            if result.get("source") == "live_feed" and result.get("otp"):
+                paid_data = load_data(PAID_SMS_FILE)
+                feed_key = f"{clean_num}_{result.get('otp')}_{result.get('feed_timestamp', '')}_{result.get('sms', '')}"
+                paid_data[feed_key] = {"uid": uid, "otp": result.get("otp")}
+                save_data(paid_data, PAID_SMS_FILE)
             num_entries.append({
                 "num": clean_num,
                 "otp_now": bool(result.get("otp")),
                 "otp": result.get("otp"),
                 "sms": result.get("sms"),
+                "source": result.get("source", "panel"),
             })
 
         if not num_entries:
@@ -2002,10 +2187,12 @@ async def process_numbers(update_or_query, context, service, country, count=1):
         any_instant = any(e["otp_now"] and e["otp"] for e in num_entries)
         sms_status = "OTP RECEIVED INSTANTLY!" if any_instant else "SMS STATUS: ⏳ WAITING..."
 
+        source_label = "Live OTP feed" if any(e.get("source") == "live_feed" for e in num_entries) else "Number Panel API"
         final_text = (
             f"{pe('✨')} <b>YOUR NUMBER DETAILS</b> {pe('✨')}\n\n"
             f"<blockquote>🌍 COUNTRY: <code>{html.escape(country_flag)} {html.escape(country_name)}</code></blockquote>\n"
-            f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n\n"
+            f"<blockquote>📱 SERVICE: <code>{html.escape(service_display.upper())}</code></blockquote>\n"
+            f"<blockquote>📡 SOURCE: <code>{source_label}</code></blockquote>\n\n"
             f"{num_list_text}\n\n"
             f"<b>{pe('🌟') if any_instant else pe('🌙')} {html.escape(sms_status)}</b>"
         )
