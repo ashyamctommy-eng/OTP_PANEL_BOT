@@ -768,6 +768,9 @@ def get_country_info(number):
         "965": ("🇰🇼", "Kuwait"),
         "966": ("🇸🇦", "Saudi Arabia"),
         "967": ("🇾🇪", "Yemen"),
+        "960": ("🇲🇻", "Maldives"),
+        "852": ("🇭🇰", "Hong Kong"),
+        "853": ("🇲🇴", "Macau"),
         "968": ("🇴🇲", "Oman"),
         "971": ("🇦🇪", "United Arab Emirates"),
         "972": ("🇮🇱", "Israel"),
@@ -1306,23 +1309,64 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ==================== GET NUMBER — SERVICE SELECTION ====================
 
 async def get_services_for_user():
-    live_services = await fetch_panel_services()
-    if live_services:
-        return live_services
-    local_services = []
+    options = {}
+
+    def add_service(sid, name=None, api_value=None, count=None, source="local", raw=None):
+        sid = str(sid or "").strip()
+        if not sid:
+            return
+        key = sid.upper()
+        if key not in options:
+            options[key] = {
+                "sid": key,
+                "name": str(name or key),
+                "api_value": str(api_value or key).strip().lower(),
+                "count": count,
+                "source": source,
+                "raw": raw,
+            }
+        else:
+            if count is not None:
+                old_count = options[key].get("count")
+                options[key]["count"] = count if old_count is None else max(old_count, count)
+            if source == "panel":
+                options[key]["source"] = "panel"
+            if raw and not options[key].get("raw"):
+                options[key]["raw"] = raw
+
     for svc in load_custom_services():
         sid = str(svc.get("sid") or "").strip()
         if not sid:
             continue
-        local_services.append({
-            "sid": sid,
-            "name": sid,
-            "api_value": sid.lower(),
-            "count": len(svc.get("ranges", [])),
-            "source": "local",
-            "raw": svc,
-        })
-    return local_services
+        add_service(sid, sid, sid.lower(), len(svc.get("ranges", [])), "local", svc)
+
+    live_services = await fetch_panel_services() or []
+    for svc in live_services:
+        add_service(
+            svc.get("sid") or svc.get("name"),
+            svc.get("name") or svc.get("sid"),
+            svc.get("api_value"),
+            svc.get("count"),
+            "panel",
+            None,
+        )
+
+    feed_entries = await fetch_live_feed_entries(count=200) or []
+    feed_countries = {}
+    for entry in feed_entries:
+        svc_name = str(entry.get("service") or "").strip()
+        if not svc_name:
+            continue
+        key = svc_name.upper()
+        feed_countries.setdefault(key, set()).add(clean_country_display(entry.get("country_name", "")))
+    for key in sorted(feed_countries):
+        if key in options:
+            if options[key].get("count") is None:
+                options[key]["count"] = len(feed_countries[key])
+        else:
+            add_service(key, key, key.lower(), len(feed_countries[key]), "feed", None)
+
+    return list(options.values())
 
 def _local_countries_for_service(service):
     service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
@@ -1356,6 +1400,62 @@ async def get_countries_for_user(service):
     if live_countries:
         return live_countries
     return _local_countries_for_service(service)
+
+async def get_countries_for_service(service):
+    service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
+    service_value = str(service.get("api_value") or service_sid).strip().lower()
+    options = {}
+
+    for svc in load_custom_services():
+        if str(svc.get("sid") or "").strip().upper() != service_sid:
+            continue
+        grouped = get_grouped_countries_for_service(svc)
+        for cname, info in grouped.items():
+            name = str(cname or "").strip()
+            key = clean_country_display(name)
+            if not key or key == "unknown":
+                continue
+            opt = options.setdefault(key, {
+                "name": name,
+                "flag": info.get("flag") or "🌍",
+                "services": [service_sid],
+                "ranges": [],
+            })
+            opt["ranges"].extend(info.get("ranges", []))
+
+    if service.get("source") == "panel":
+        live_countries = await fetch_panel_countries(service_value) or []
+        for country in live_countries:
+            name = str(country.get("name") or country.get("country") or "").strip()
+            key = clean_country_display(name)
+            if not key or key == "unknown":
+                continue
+            opt = options.setdefault(key, {
+                "name": name,
+                "flag": country.get("flag") or "🌍",
+                "services": [service_sid],
+                "ranges": [],
+            })
+            if country.get("flag") and opt.get("flag") in ("", "🌍"):
+                opt["flag"] = country.get("flag")
+
+    feed_entries = await fetch_live_feed_entries(count=200) or []
+    for entry in feed_entries:
+        if not _service_matches(entry.get("service", ""), service_sid):
+            continue
+        name = str(entry.get("country_name") or "").strip()
+        key = clean_country_display(name)
+        if not key or key == "unknown":
+            continue
+        flag = entry.get("country_flag") or "🌍"
+        opt = options.get(key)
+        if not opt:
+            opt = {"name": name, "flag": flag, "services": [service_sid], "ranges": []}
+            options[key] = opt
+        elif flag and opt.get("flag") in ("", "🌍"):
+            opt["flag"] = flag
+
+    return sorted(options.values(), key=lambda item: str(item.get("name", "")).lower())
 
 def _build_services_keyboard(services):
     temp_btns = []
@@ -1429,11 +1529,17 @@ def _build_country_options_keyboard(countries):
     rows = [btns[j:j+2] for j in range(0, len(btns), 2)]
     return InlineKeyboardMarkup(rows)
 
-def _assigned_panel_text(country):
+def _assigned_panel_text(country, service=None):
     flag = html.escape(str(country.get("flag") or "🌍"))
     name = html.escape(str(country.get("name") or country.get("country") or "Unknown"))
+    service_line = ""
+    if service:
+        service_name = html.escape(str(service.get("sid") or service.get("name") or "").upper())
+        if service_name:
+            service_line = f"<blockquote>📱 <b>Service:</b> <code>{service_name}</code></blockquote>\n"
     return (
         f"{pe('✨')} <b>Number Assigned Successfully!</b> {pe('✨')}\n\n"
+        f"{service_line}"
         f"<blockquote>🌍 <b>Country:</b> <code>{flag} {name}</code></blockquote>\n\n"
         f"{pe('💙')} <i>Code will be received automatically here.</i>"
     )
@@ -1468,8 +1574,18 @@ def detach_user_panel(uid, context):
         if entry and entry.get("uid") == uid:
             active_numbers.pop(num, None)
 
-async def allocate_country_numbers(country, count=3, exclude=None):
-    services = list(country.get("services") or [])
+async def allocate_country_numbers(country, count=3, exclude=None, service=None):
+    if service:
+        services = [service]
+    else:
+        services = [
+            {
+                "sid": svc_name,
+                "name": svc_name,
+                "api_value": str(svc_name).lower(),
+            }
+            for svc_name in (country.get("services") or [])
+        ]
     results = []
     picked = set()
     exclude_set = set(exclude or [])
@@ -1477,15 +1593,10 @@ async def allocate_country_numbers(country, count=3, exclude=None):
     for _ in range(max(1, min(int(count or 3), 3))):
         chosen = None
         if api_available:
-            for svc_name in services:
-                service = {
-                    "sid": svc_name,
-                    "name": svc_name,
-                    "api_value": str(svc_name).lower(),
-                }
-                res = await request_panel_number(service, country)
+            for svc in services:
+                res = await request_panel_number(svc, country)
                 if res.get("ok"):
-                    res["service_display"] = svc_name
+                    res["service_display"] = svc.get("sid") or svc.get("name") or "SMS"
                     chosen = res
                     break
                 error_text = str(res.get("error") or "").lower()
@@ -1493,7 +1604,7 @@ async def allocate_country_numbers(country, count=3, exclude=None):
                     api_available = False
                     break
         if not chosen:
-            feed_entry = await fetch_live_feed_number({}, country, exclude=picked | exclude_set)
+            feed_entry = await fetch_live_feed_number(service or {}, country, exclude=picked | exclude_set)
             if feed_entry:
                 chosen = {
                     "ok": True,
@@ -1503,7 +1614,7 @@ async def allocate_country_numbers(country, count=3, exclude=None):
                     "sms": feed_entry.get("message") or "",
                     "source": "live_feed",
                     "feed_timestamp": feed_entry.get("timestamp", ""),
-                    "service_display": feed_entry.get("service") or "SMS",
+                    "service_display": feed_entry.get("service") or (service.get("sid") if service else "") or "SMS",
                 }
         if not chosen:
             break
@@ -1514,7 +1625,7 @@ async def allocate_country_numbers(country, count=3, exclude=None):
             results.append(chosen)
     return results
 
-async def create_user_panel(uid, context, country, results):
+async def create_user_panel(uid, context, country, results, service=None):
     detach_user_panel(uid, context)
     numbers = []
     codes = {}
@@ -1553,13 +1664,14 @@ async def create_user_panel(uid, context, country, results):
     if numbers:
         add_number_taken(uid, len(numbers))
     panel = {
+        "service": service,
         "country": country,
         "numbers": numbers,
         "codes": codes,
         "services": services,
     }
     context.user_data["panel"] = panel
-    last_selection[uid] = {"country": country}
+    last_selection[uid] = {"country": country, "service": service}
     return panel
 
 async def fetch_latest_code_for_number(number):
@@ -1593,19 +1705,22 @@ async def show_app_selection(update, context):
         await update.message.reply_text(BANNED_MSG, reply_markup=main_keyboard(uid))
         return
 
-    countries = await get_country_options()
-    if not countries:
+    services = await get_services_for_user()
+    if not services:
         await update.message.reply_text(
-            f"{pe('💔')} <b>Sorry, no countries are available right now.</b>\n⏳ Please try again later.",
+            f"{pe('💔')} <b>Sorry, no services are available right now.</b>\n⏳ Please try again later.",
             parse_mode="HTML",
             reply_markup=main_keyboard(uid)
         )
         return
 
-    context.user_data["country_options"] = countries
-    keyboard = _build_country_options_keyboard(countries)
+    context.user_data["la_services"] = services
+    context.user_data.pop("la_service", None)
+    context.user_data.pop("country_options", None)
+    keyboard = _build_services_keyboard(services)
     await update.message.reply_text(
-        f"{pe('🌍')} <b>Select a country from list:</b>",
+        f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
+        f"<blockquote>{pe('✨')} Select your preferred <b>Service</b> below:</blockquote>",
         parse_mode="HTML",
         reply_markup=keyboard
     )
@@ -3819,22 +3934,22 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         country = countries[idx]
+        selected_service = context.user_data.get("la_service")
         flag = str(country.get("flag") or "🌍")
         name = str(country.get("name") or "Unknown")
+        service_label = str((selected_service or {}).get("sid") or (selected_service or {}).get("name") or "").upper()
         await query.answer()
         detach_user_panel(uid, context)
         try:
-            await query.message.edit_text(
-                f"{pe('🪐')} <i>Assigning numbers for {html.escape(flag)} {html.escape(name)}...</i>",
-                parse_mode="HTML"
-            )
+            loading_text = f"{pe('🪐')} <i>Assigning numbers for {html.escape(service_label + ' / ' if service_label else '')}{html.escape(flag)} {html.escape(name)}...</i>"
+            await query.message.edit_text(loading_text, parse_mode="HTML")
         except Exception:
             pass
 
-        results = await allocate_country_numbers(country, 3)
+        results = await allocate_country_numbers(country, 3, service=selected_service)
         if not results:
             await query.message.edit_text(
-                f"{pe('💔')} <b>No numbers available for {html.escape(flag)} {html.escape(name)}.</b>",
+                f"{pe('💔')} <b>No numbers available for {html.escape(service_label + ' / ' if service_label else '')}{html.escape(flag)} {html.escape(name)}.</b>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     ui_ibtn("🔄 Switch Country", callback_data="switch_country", style="primary")
@@ -3842,9 +3957,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        panel = await create_user_panel(uid, context, country, results)
+        panel = await create_user_panel(uid, context, country, results, service=selected_service)
         await query.message.edit_text(
-            _assigned_panel_text(country),
+            _assigned_panel_text(country, selected_service),
             parse_mode="HTML",
             reply_markup=_build_assigned_panel_keyboard(panel)
         )
@@ -3853,33 +3968,37 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "switch_number":
         panel = context.user_data.get("panel") or {}
         country = panel.get("country")
+        service = panel.get("service") or context.user_data.get("la_service")
         if not country:
-            country = (last_selection.get(uid) or {}).get("country")
+            selection = last_selection.get(uid) or {}
+            country = selection.get("country")
+            service = service or selection.get("service")
         if not country:
             await query.answer("Session expired. Tap GET NUMBER again.", show_alert=True)
             return
 
         flag = str(country.get("flag") or "🌍")
         name = str(country.get("name") or "Unknown")
+        service_label = str((service or {}).get("sid") or (service or {}).get("name") or "").upper()
         old_numbers = list(panel.get("numbers", []))
         await query.answer()
         detach_user_panel(uid, context)
         try:
             await query.message.edit_text(
-                f"{pe('🪐')} <i>Assigning new numbers for {html.escape(flag)} {html.escape(name)}...</i>",
+                f"{pe('🪐')} <i>Assigning new numbers for {html.escape(service_label + ' / ' if service_label else '')}{html.escape(flag)} {html.escape(name)}...</i>",
                 parse_mode="HTML"
             )
         except Exception:
             pass
 
-        results = await allocate_country_numbers(country, 3, exclude=old_numbers)
+        results = await allocate_country_numbers(country, 3, exclude=old_numbers, service=service)
         if len(results) < 3:
             existing_numbers = {r.get("clean_number") for r in results if r.get("clean_number")}
-            extra = await allocate_country_numbers(country, 3 - len(results), exclude=existing_numbers)
+            extra = await allocate_country_numbers(country, 3 - len(results), exclude=existing_numbers, service=service)
             results.extend(extra)
         if not results:
             await query.message.edit_text(
-                f"{pe('💔')} <b>No numbers available for {html.escape(flag)} {html.escape(name)}.</b>",
+                f"{pe('💔')} <b>No numbers available for {html.escape(service_label + ' / ' if service_label else '')}{html.escape(flag)} {html.escape(name)}.</b>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     ui_ibtn("🔄 Switch Country", callback_data="switch_country", style="primary")
@@ -3887,23 +4006,31 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        panel = await create_user_panel(uid, context, country, results)
+        panel = await create_user_panel(uid, context, country, results, service=service)
         await query.message.edit_text(
-            _assigned_panel_text(country),
+            _assigned_panel_text(country, service),
             parse_mode="HTML",
             reply_markup=_build_assigned_panel_keyboard(panel)
         )
         return
 
     if data == "switch_country":
+        panel = context.user_data.get("panel") or {}
+        service = panel.get("service") or context.user_data.get("la_service")
         await query.answer()
-        countries = await get_country_options()
+        if service:
+            countries = await get_countries_for_service(service)
+            context.user_data["la_service"] = service
+        else:
+            countries = await get_country_options()
         if not countries:
             await query.message.edit_text(f"{pe('💔')} <b>No countries are available right now.</b>", parse_mode="HTML")
             return
         context.user_data["country_options"] = countries
+        service_label = str((service or {}).get("sid") or (service or {}).get("name") or "").upper()
+        heading = f"<blockquote>📱 Service: <b>{html.escape(service_label)}</b></blockquote>\n" if service_label else ""
         await query.message.edit_text(
-            f"{pe('🌍')} <b>Select a country from list:</b>",
+            f"{pe('🌍')} <b>Select a country from list:</b>\n{heading}",
             parse_mode="HTML",
             reply_markup=_build_country_options_keyboard(countries)
         )
@@ -3925,7 +4052,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["panel"] = panel
                 try:
                     await query.message.edit_text(
-                        _assigned_panel_text(panel.get("country") or {}),
+                        _assigned_panel_text(panel.get("country") or {}, panel.get("service")),
                         parse_mode="HTML",
                         reply_markup=_build_assigned_panel_keyboard(panel)
                     )
@@ -3940,7 +4067,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["panel"] = panel
                 try:
                     await query.message.edit_text(
-                        _assigned_panel_text(panel.get("country") or {}),
+                        _assigned_panel_text(panel.get("country") or {}, panel.get("service")),
                         parse_mode="HTML",
                         reply_markup=_build_assigned_panel_keyboard(panel)
                     )
@@ -3963,7 +4090,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         svc = services[idx]
         sid = svc.get("sid") or svc.get("name") or "Service"
         try:
-            countries = await get_countries_for_user(svc)
+            countries = await get_countries_for_service(svc)
         except Exception as e:
             print(f"Service select error: {e}")
             await query.answer("Could not load countries. Please try again.", show_alert=True)
@@ -3975,12 +4102,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["la_svc_idx"] = idx
         context.user_data["la_service"] = svc
         context.user_data["la_sid"] = sid
-        context.user_data["la_countries"] = countries
+        context.user_data["country_options"] = countries
 
-        keyboard = _build_countries_keyboard(countries)
+        keyboard = _build_country_options_keyboard(countries)
         await query.message.edit_text(
             f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"
-            f"<blockquote>📱 Service: <b>{html.escape(str(sid))}</b></blockquote>\n"
+            f"<blockquote>📱 Service: <b>{html.escape(str(sid).upper())}</b></blockquote>\n"
             f"<blockquote>🌍 Select your preferred <b>Country</b>:</blockquote>",
             parse_mode="HTML",
             reply_markup=keyboard
@@ -4015,6 +4142,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.edit_text(f"{pe('💔')} <b>No services are available right now.</b>", parse_mode="HTML")
             return
         context.user_data["la_services"] = services
+        context.user_data.pop("la_service", None)
+        context.user_data.pop("country_options", None)
         keyboard = _build_services_keyboard(services)
         await query.message.edit_text(
             f"{pe('🎲')} <b>GET NUMBER</b> {pe('🎲')}\n\n"

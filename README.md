@@ -192,11 +192,11 @@ The admin panel accepts one range per submission. The live API allocates by serv
 
 ### How users get numbers
 
-Users tap **📞 GET NUMBER** and see an inline country list built from `custom_services.json` and the live `/api/otp` feed. After selecting a country, the bot assigns up to three numbers and shows:
+Users tap **📞 GET NUMBER** and choose a **Service** from the list built from `custom_services.json`, the live API, and the live `/api/otp` feed. Next, the bot shows only the countries available for that service. Selecting a country assigns up to three numbers for that exact service and country and shows:
 
 - **📋 +number** buttons that copy the number to the clipboard.
 - **🔄 Code (xxxx)** buttons that refresh the latest OTP for that number.
-- **🔄 Switch Number** and **🔄 Switch Country** navigation.
+- **🔄 Switch Number** (same service and country) and **🔄 Switch Country** (back to the country list for that service).
 - **🔐 OTP GROUP** link.
 
 The background monitor polls `/api/my_otps`, falls back to `/api/my_numbers`, and watches the public feed for new OTPs on feed-sourced numbers. New codes are pushed to the user automatically; tapping a **Code** button also refreshes on demand and alerts when no code is found. The live feed numbers are shared public numbers, so a code only arrives if that number actually receives one.
