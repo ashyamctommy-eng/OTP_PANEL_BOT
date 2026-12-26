@@ -148,6 +148,26 @@ Local entries are used when the live API returns no services or countries, and t
 4. Send the service name, for example `FACEBOOK`.
 5. The service is created and the Manage Services menu returns.
 
+### Add more number services
+
+You can add services in two ways:
+
+1. **Live panel API:** If `/api/services` and `/api/countries?service=...` return inventory, the bot uses those services and countries automatically. No local file edit is needed.
+2. **Local fallback / feed source:** Open **⚙️ ADMIN PANEL ⚙️ → 🛠️ MANAGE SERVICES → ➕ ADD SERVICE**, then open the service and add ranges with **➕ ADD RANGE**. Each range is grouped under its detected country and adds that country to the GET NUMBER list. You can also edit `custom_services.json` directly:
+
+```json
+[
+  {
+    "sid": "FACEBOOK",
+    "ranges": [
+      { "range": "249112886XXX", "country": "🇸🇩 Sudan" }
+    ]
+  }
+]
+```
+
+To populate local ranges from the live feed, call `GET https://api.numberpanel.tech/api/otp?count=200`, take a live number, keep its prefix, and replace the last three digits with `XXX` (example: `249112886868` → `249112886XXX`).
+
 ### Add a fallback range (number prefix)
 
 1. In **MANAGE SERVICES**, tap the service button, for example **📁 FACEBOOK**.
@@ -172,7 +192,14 @@ The admin panel accepts one range per submission. The live API allocates by serv
 
 ### How users get numbers
 
-Users tap **📞 GET NUMBER**, choose a service, then choose a country. The bot first calls `POST /api/request_number` with the selected service and country. If the panel API has no inventory for that selection, the bot falls back to a live number from the public `/api/otp?count=200` feed and returns its latest OTP. The background monitor polls `/api/my_otps`, falls back to `/api/my_numbers`, and also watches the public feed for new OTPs on feed-sourced numbers. In the current code, each user request allocates one number at a time.
+Users tap **📞 GET NUMBER** and see an inline country list built from `custom_services.json` and the live `/api/otp` feed. After selecting a country, the bot assigns up to three numbers and shows:
+
+- **📋 +number** buttons that copy the number to the clipboard.
+- **🔄 Code (xxxx)** buttons that refresh the latest OTP for that number.
+- **🔄 Switch Number** and **🔄 Switch Country** navigation.
+- **🔐 OTP GROUP** link.
+
+The background monitor polls `/api/my_otps`, falls back to `/api/my_numbers`, and watches the public feed for new OTPs on feed-sourced numbers. New codes are pushed to the user automatically; tapping a **Code** button also refreshes on demand and alerts when no code is found. The live feed numbers are shared public numbers, so a code only arrives if that number actually receives one.
 
 ### How to get working services, countries, and ranges
 
