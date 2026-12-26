@@ -10,7 +10,7 @@ import random
 import string
 from datetime import datetime, timedelta
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup, Message, Bot, CallbackQuery
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters, CallbackQueryHandler
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters, CallbackQueryHandler, ExtBot
 
 # ==================== CONFIG SECTION ====================
 
@@ -222,13 +222,25 @@ def _ui_prepare_text(text, kwargs):
         kwargs["parse_mode"] = "HTML"
     return premiumize(text), kwargs
 
+def strip_html_tags(text):
+    if not isinstance(text, str):
+        return text
+    cleaned = re.sub(r'<tg-emoji[^>]*>(.*?)</tg-emoji>', r'\1', text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r'<[^>]+>', '', cleaned)
+    return html.unescape(cleaned)
+
 def _ui_prepare_caption(kwargs):
     caption = kwargs.get("caption")
     if isinstance(caption, str):
         kwargs = dict(kwargs)
-        if kwargs.get("parse_mode") is None:
+        if "parse_mode" not in kwargs:
             kwargs["parse_mode"] = "HTML"
-        kwargs["caption"] = premiumize(caption)
+            kwargs["caption"] = premiumize(caption)
+        elif kwargs.get("parse_mode") is None:
+            # Explicitly plain caption: keep it as-is (used by export documents).
+            return kwargs
+        else:
+            kwargs["caption"] = premiumize(caption)
     return kwargs
 
 _ORIG_MESSAGE_REPLY_TEXT = Message.reply_text
@@ -255,8 +267,21 @@ async def _ui_bot_send_message(self, chat_id, text, *args, **kwargs):
     return await _ORIG_BOT_SEND_MESSAGE(self, chat_id, text, *args, **kwargs)
 Bot.send_message = _ui_bot_send_message
 
+_ORIG_EXTBOT_SEND_MESSAGE = ExtBot.send_message
+async def _ui_extbot_send_message(self, chat_id, text, *args, **kwargs):
+    text, kwargs = _ui_prepare_text(text, kwargs)
+    return await _ORIG_EXTBOT_SEND_MESSAGE(self, chat_id, text, *args, **kwargs)
+ExtBot.send_message = _ui_extbot_send_message
+
 def _wrap_caption_method(original):
     async def wrapper(self, *args, **kwargs):
+        plain_caption = kwargs.pop("_plain_caption", False)
+        if plain_caption:
+            kwargs = dict(kwargs)
+            kwargs["parse_mode"] = None
+            if isinstance(kwargs.get("caption"), str):
+                kwargs["caption"] = strip_html_tags(kwargs["caption"])
+            return await original(self, *args, **kwargs)
         kwargs = _ui_prepare_caption(kwargs)
         return await original(self, *args, **kwargs)
     return wrapper
@@ -267,6 +292,13 @@ Bot.send_video = _wrap_caption_method(Bot.send_video)
 Bot.send_audio = _wrap_caption_method(Bot.send_audio)
 Bot.send_voice = _wrap_caption_method(Bot.send_voice)
 Bot.send_animation = _wrap_caption_method(Bot.send_animation)
+
+ExtBot.send_document = _wrap_caption_method(ExtBot.send_document)
+ExtBot.send_photo = _wrap_caption_method(ExtBot.send_photo)
+ExtBot.send_video = _wrap_caption_method(ExtBot.send_video)
+ExtBot.send_audio = _wrap_caption_method(ExtBot.send_audio)
+ExtBot.send_voice = _wrap_caption_method(ExtBot.send_voice)
+ExtBot.send_animation = _wrap_caption_method(ExtBot.send_animation)
 
 BANNED_MSG = f"{pe('💀')} <b>YOU ARE BANNED</b> {pe('💀')}"
 PLEASE_USE_BUTTONS_MSG = f"{pe('🌙')} <b>PLEASE USE THE BUTTONS BELOW:</b>"
@@ -1288,17 +1320,14 @@ async def get_services_for_user():
         })
     return local_services
 
-async def get_countries_for_user(service):
-    service_value = str(service.get("api_value") or service.get("sid") or service.get("name") or "").strip()
-    live_countries = await fetch_panel_countries(service_value)
-    if live_countries:
-        return live_countries
+def _local_countries_for_service(service):
     service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
-    target = None
-    for svc in load_custom_services():
-        if str(svc.get("sid") or "").strip().upper() == service_sid:
-            target = svc
-            break
+    target = service.get("raw") if isinstance(service.get("raw"), dict) else None
+    if not target:
+        for svc in load_custom_services():
+            if str(svc.get("sid") or "").strip().upper() == service_sid:
+                target = svc
+                break
     if not target:
         return []
     grouped = get_grouped_countries_for_service(target)
@@ -1314,6 +1343,15 @@ async def get_countries_for_user(service):
             "ranges": info.get("ranges", []),
         })
     return countries
+
+async def get_countries_for_user(service):
+    if service.get("source") == "local":
+        return _local_countries_for_service(service)
+    service_value = str(service.get("api_value") or service.get("sid") or service.get("name") or "").strip()
+    live_countries = await fetch_panel_countries(service_value)
+    if live_countries:
+        return live_countries
+    return _local_countries_for_service(service)
 
 def _build_services_keyboard(services):
     temp_btns = []
@@ -3033,11 +3071,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         random_suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=5))
         if success_ids:
-            s_file = io.BytesIO(("\n".join(success_ids)).encode()); s_file.name = f"SUCCESS_{random_suffix}.txt"
-            await context.bot.send_document(chat_id=uid, document=s_file, caption=f"{pe('✨')} <b>Success User List</b>")
+            s_file = io.BytesIO(strip_html_tags("\n".join(success_ids)).encode()); s_file.name = f"SUCCESS_{random_suffix}.txt"
+            await context.bot.send_document(chat_id=uid, document=s_file, caption="Success User List", _plain_caption=True)
         if fail_ids:
-            f_file = io.BytesIO(("\n".join(fail_ids)).encode()); f_file.name = f"FAILED_{random_suffix}.txt"
-            await context.bot.send_document(chat_id=uid, document=f_file, caption=f"{pe('💀')} <b>Failed User List</b>")
+            f_file = io.BytesIO(strip_html_tags("\n".join(fail_ids)).encode()); f_file.name = f"FAILED_{random_suffix}.txt"
+            await context.bot.send_document(chat_id=uid, document=f_file, caption="Failed User List", _plain_caption=True)
         
         return
 
@@ -3213,9 +3251,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "adm_usermgnt_get_ids":
         users = get_all_users()
         if users:
-            content = "\n".join(f"{i}. {u}" for i, u in enumerate(users, 1))
+            content = strip_html_tags("\n".join(f"{i}. {u}" for i, u in enumerate(users, 1)))
             f = io.BytesIO(content.encode()); f.name = f"ALL_USERS_{len(users)}.txt"
-            await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('🐺')} <b>Total Users:</b> {len(users)}")
+            await context.bot.send_document(chat_id=uid, document=f, caption=f"Total Users: {len(users)}", _plain_caption=True)
         else:
             await query.message.reply_text(f"{pe('💔')} <b>No users found.</b>")
         return
@@ -3225,9 +3263,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user_db:
             total_bal = sum(v.get("balance", 0) for v in user_db.values())
             lines = [f"{i}. {uid_}: {v.get('balance', 0):.2f} BDT" for i, (uid_, v) in enumerate(user_db.items(), 1)]
-            content = f"💰 TOTAL BALANCE: {total_bal:.2f} BDT\n\n" + "\n".join(lines)
+            content = strip_html_tags(f"💰 TOTAL BALANCE: {total_bal:.2f} BDT\n\n" + "\n".join(lines))
             f = io.BytesIO(content.encode()); f.name = f"BALANCES_{total_bal:.0f}.txt"
-            await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('💎')} <b>Total Balance:</b> {total_bal:.2f} BDT")
+            await context.bot.send_document(chat_id=uid, document=f, caption=f"Total Balance: {total_bal:.2f} BDT", _plain_caption=True)
         else:
             await query.message.reply_text(f"{pe('💔')} <b>No data.</b>")
         return
@@ -3570,7 +3608,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         svc = services[idx]
         sid = svc.get("sid") or svc.get("name") or "Service"
-        countries = await get_countries_for_user(svc)
+        try:
+            countries = await get_countries_for_user(svc)
+        except Exception as e:
+            print(f"Service select error: {e}")
+            await query.answer("Could not load countries. Please try again.", show_alert=True)
+            return
         if not countries:
             await query.answer("No countries available for this service.", show_alert=True)
             return
@@ -3682,9 +3725,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 content += f"{i}. ID: {ref_id} | {dt_obj.strftime('%d/%m/%Y %I:%M %p')}\n"
             except:
                 continue
-        f = io.BytesIO(content.encode())
+        f = io.BytesIO(strip_html_tags(content).encode())
         f.name = f"REF_{target_uid}.txt"
-        await context.bot.send_document(chat_id=uid, document=f, caption=f"{pe('💕')} <b>REFERRAL DATA</b>", parse_mode="HTML")
+        await context.bot.send_document(chat_id=uid, document=f, caption="REFERRAL DATA", _plain_caption=True)
         return
 
     if data.startswith("full_logs_"):
@@ -3713,12 +3756,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 content += f"{i}. {dt_obj.strftime('%d/%m/%Y %I:%M %p')}\n   📞 {d.get('number', 'N/A')}\n   🔑 {d.get('otp', 'N/A')}\n\n"
             except:
                 continue
-        f = io.BytesIO(content.encode())
+        f = io.BytesIO(strip_html_tags(content).encode())
         f.name = f"USER_{target_uid}.txt"
         await context.bot.send_document(
             chat_id=uid, document=f,
-            caption=f"{pe('🐍')} <b>DATA FOR USER: <code>{target_uid}</code></b>",
-            parse_mode="HTML"
+            caption=f"DATA FOR USER: {target_uid}",
+            _plain_caption=True
         )
         return
 
