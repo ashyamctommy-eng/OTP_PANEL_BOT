@@ -187,15 +187,19 @@ def _button_icon(text):
             return emoji_id
     return None
 
+_VALID_BUTTON_STYLES = {"primary", "success", "danger"}
+
 def _apply_button_style(text, kwargs, inline=True):
     label = str(text).upper()
     if inline and ("BACK" in label or "◀" in label) and "callback_data" in kwargs:
-        kwargs["style"] = "link"
+        kwargs["style"] = "primary"
     elif "style" not in kwargs:
         if any(word in label for word in ("CANCEL", "DELETE", "REJECT", "BAN", "REMOVE")):
             kwargs["style"] = "danger"
         else:
             kwargs["style"] = "primary"
+    if kwargs.get("style") not in _VALID_BUTTON_STYLES:
+        kwargs["style"] = "primary"
     return kwargs
 
 def ui_kbtn(text, *args, **kwargs):
