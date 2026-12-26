@@ -98,6 +98,12 @@ python bot.py
 | `DEVELOPER_LINK` | Optional | `SUPPORT_LINK` | URL for the **DEVELOPER** button. |
 | `PANEL_API_BASE` | Optional | `https://api.numberpanel.tech` | Base URL for the Number Panel API. |
 | `MONITOR_INTERVAL` | Optional | `2.0` | Seconds between OTP monitor polls. |
+| `PORT` | Optional | `8080` | Port for the built-in Codebox web app server. |
+| `WEBAPP_URL` | Optional | none | Public HTTPS URL of the Codebox Mini App. When valid, the bot sets the Telegram menu button to **Codebox**. |
+| `VERIFY_TG_INIT_DATA` | Optional | `false` | Set `true` to require valid Telegram `initData` on Codebox API calls. |
+| `WEBAPP_BRAND_NAME` | Optional | `PIPS OTP Bot` | Brand name shown in the Codebox frontend. |
+| `WEBAPP_BRAND_SUBTITLE` | Optional | `Fast OTP lookup & live codes` | Subtitle shown under the Codebox brand name. |
+| `WEBAPP_TELEGRAM_URL` | Optional | `OTP_GROUP_LINK` | URL for the floating Telegram button in Codebox. |
 
 > [!TIP]
 > Set `OTP_GROUP`, `CHANNEL`, and `PANEL` to direct URLs if you prefer the short variable names. Use `OTP_GROUP_ID` for the numeric group chat ID that receives OTP alerts.
@@ -113,9 +119,12 @@ python bot.py
 | :--- | :--- |
 | `bot.py` | Main bot application. |
 | `requirements.txt` | Pinned Python dependencies. |
-| `Procfile` | Worker start command. |
+| `Procfile` | Web start command for the bot and Codebox server. |
 | `railway.json` | Nixpacks build and deploy configuration. |
 | `custom_services.json` | Fallback services/countries/ranges used when the live API returns no inventory and for range deep links. |
+| `webapp_server.py` | Built-in HTTP server for the Codebox Mini App and its JSON APIs. |
+| `webapp/index.html` | Single-page Telegram Mini App frontend. |
+| `.env.example` | Example environment variables. |
 | `.gitignore` | Keeps runtime data and secrets out of Git. |
 | `README.md` | Project documentation. |
 
@@ -236,6 +245,48 @@ Take a live number such as `249112886868`, keep its prefix, and replace the last
 
 ---
 
+## 🌐 Codebox Telegram Mini App
+
+The bot now starts a lightweight HTTP server in the same process as `python bot.py` and serves the **Codebox** Mini App from `/` and `/webapp`.
+
+### API endpoints
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /` or `GET /webapp` | Serves the dark mobile-first Codebox frontend. |
+| `GET /api/codes?number=...` | Normalizes the phone number and returns matching OTP records newest-first. |
+| `GET /api/feed?limit=30` | Returns `{today_count, items}` for the live codes feed. |
+| `GET /health` | Basic health check. |
+
+The `/api/codes` endpoint is rate-limited and all responses include CORS and security headers. SMS text is rendered through `textContent` in the frontend to prevent XSS. Set `VERIFY_TG_INIT_DATA=true` to require valid Telegram `initData` on API requests.
+
+### Local run
+
+```bash
+pip install -r requirements.txt
+PORT=8080 WEBAPP_URL="https://your-https-tunnel.example" python bot.py
+```
+
+Open `http://localhost:8080` for the Mini App. For Telegram testing, expose the local port with an HTTPS tunnel and set `WEBAPP_URL` to that HTTPS URL.
+
+### Railway deployment
+
+1. Deploy this repository on Railway. The bot and Codebox HTTP server start together with `python bot.py`.
+2. Set `WEBAPP_URL` to your Railway HTTPS domain, for example `https://your-app.up.railway.app`.
+3. Optionally set `PORT` if Railway provides one; Railway normally sets `PORT` automatically.
+4. On startup, the bot calls `setChatMenuButton` with text **Codebox** and a `web_app` URL pointing to `WEBAPP_URL`.
+
+### @BotFather fallback
+
+If automatic menu-button setup fails:
+
+1. Open **@BotFather** → `/setmenubutton`.
+2. Select your bot.
+3. Send the exact HTTPS `WEBAPP_URL`.
+4. Send the button text `Codebox`.
+
+---
+
 ## 📦 Dependencies
 
 ```txt
@@ -269,6 +320,12 @@ export PANEL_LINK="https://t.me/your_panel"
 export SUPPORT_LINK="https://t.me/your_support"
 export PANEL_API_BASE="https://api.numberpanel.tech"
 export MONITOR_INTERVAL="2.0"
+export PORT="8080"
+export WEBAPP_URL="https://your-https-webapp-url"
+export VERIFY_TG_INIT_DATA="false"
+export WEBAPP_BRAND_NAME="PIPS OTP Bot"
+export WEBAPP_BRAND_SUBTITLE="Fast OTP lookup & live codes"
+export WEBAPP_TELEGRAM_URL="https://t.me/Poriot_ke"
 
 python bot.py
 ```
@@ -284,6 +341,10 @@ python bot.py
 ├── Procfile
 ├── railway.json
 ├── custom_services.json
+├── webapp_server.py
+├── webapp/
+│   └── index.html
+├── .env.example
 ├── README.md
 └── .gitignore
 ```

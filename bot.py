@@ -9,7 +9,9 @@ import pyotp
 import random
 import string
 from datetime import datetime, timedelta
-from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup, Message, Bot, CallbackQuery, CopyTextButton
+from urllib.parse import urlparse
+import webapp_server
+from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardButton, InlineKeyboardMarkup, Message, Bot, CallbackQuery, CopyTextButton, MenuButtonWebApp, WebAppInfo
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters, CallbackQueryHandler, ExtBot
 
 # ==================== CONFIG SECTION ====================
@@ -359,6 +361,17 @@ PANEL_LINK = _env_value("PANEL_LINK", "PANEL", default=SUPPORT_LINK)
 CHANNEL_LINK = _env_value("CHANNEL_LINK", "CHANNEL", default=SUPPORT_LINK)
 OTP_GROUP_LINK = _env_value("OTP_GROUP_LINK", "OTP_GROUP", default=SUPPORT_LINK)
 DEVELOPER_LINK = _env_value("DEVELOPER_LINK", default=SUPPORT_LINK)
+
+# ==================== CODEBOX MINI APP CONFIGURATION ====================
+WEBAPP_URL = _env_value("WEBAPP_URL", default="")
+try:
+    PORT = int(os.environ.get("PORT", "8080"))
+except ValueError:
+    PORT = 8080
+VERIFY_TG_INIT_DATA = _env_value("VERIFY_TG_INIT_DATA", default="false").lower() in ("1", "true", "yes", "on")
+WEBAPP_BRAND_NAME = _env_value("WEBAPP_BRAND_NAME", default="PIPS OTP Bot")
+WEBAPP_BRAND_SUBTITLE = _env_value("WEBAPP_BRAND_SUBTITLE", default="Fast OTP lookup & live codes")
+WEBAPP_TELEGRAM_URL = _env_value("WEBAPP_TELEGRAM_URL", default=OTP_GROUP_LINK)
 
 request_queue = asyncio.Queue()
 MAX_WORKERS = 50000000000000000000000000000
@@ -4250,10 +4263,56 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ==================== MAIN & POST INIT SECTION ====================
 
+_WEBAPP_SERVER = None
+
+def _is_valid_https_url(url):
+    try:
+        parsed = urlparse(str(url or "").strip())
+        return parsed.scheme == "https" and bool(parsed.netloc)
+    except Exception:
+        return False
+
+def start_codebox_webapp_server():
+    global _WEBAPP_SERVER
+    if _WEBAPP_SERVER is not None:
+        return _WEBAPP_SERVER
+    try:
+        _WEBAPP_SERVER = webapp_server.start_webapp_server(
+            port=PORT,
+            activity_logs_file=ACTIVITY_LOGS_FILE,
+            get_country_info_fn=get_country_info,
+            detect_service_fn=detect_service,
+            now_fn=get_bangladesh_time,
+            verify_init_data=VERIFY_TG_INIT_DATA,
+            bot_token=BOT_TOKEN,
+            brand_name=WEBAPP_BRAND_NAME,
+            brand_subtitle=WEBAPP_BRAND_SUBTITLE,
+            telegram_url=WEBAPP_TELEGRAM_URL,
+            webapp_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp"),
+        )
+        print(f"🌐 Codebox web app listening on 0.0.0.0:{PORT}")
+    except Exception as e:
+        print(f"Codebox web app server error: {e}")
+    return _WEBAPP_SERVER
+
+async def configure_codebox_menu_button(application):
+    if not _is_valid_https_url(WEBAPP_URL):
+        print("ℹ️ WEBAPP_URL is not a valid https URL; skipping Codebox menu button setup.")
+        return
+    try:
+        await application.bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="Codebox", web_app=WebAppInfo(url=WEBAPP_URL))
+        )
+        print("✅ Codebox menu button set.")
+    except Exception as e:
+        print(f"Codebox menu button error: {e}")
+
 async def post_init(application):
     for _ in range(20):
         asyncio.create_task(worker())
     asyncio.create_task(monitor_loop(application))
+    start_codebox_webapp_server()
+    await configure_codebox_menu_button(application)
 
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).concurrent_updates(True).post_init(post_init).build()
