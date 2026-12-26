@@ -292,7 +292,31 @@
                 "country": "🇳🇴 Norway"
             },
             {
+                "range": "4748913XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
+                "range": "4790804XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
                 "range": "4791388XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
+                "range": "4794448XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
+                "range": "4794488XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
+                "range": "4794821XXX",
+                "country": "🇳🇴 Norway"
+            },
+            {
+                "range": "4798808XXX",
                 "country": "🇳🇴 Norway"
             }
         ]
@@ -303,6 +327,10 @@
             {
                 "range": "243897290XXX",
                 "country": "🇨🇩 DR Congo"
+            },
+            {
+                "range": "249128230XXX",
+                "country": "🇸🇩 Sudan"
             }
         ]
     },
@@ -318,6 +346,14 @@
     {
         "sid": "TELEGRAM",
         "ranges": [
+            {
+                "range": "353892430XXX",
+                "country": "🇮🇪 Ireland"
+            },
+            {
+                "range": "353894007XXX",
+                "country": "🇮🇪 Ireland"
+            },
             {
                 "range": "353894489XXX",
                 "country": "🇮🇪 Ireland"
