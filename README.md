@@ -104,6 +104,9 @@ python bot.py
 | `WEBAPP_BRAND_NAME` | Optional | `PIPS OTP Bot` | Brand name shown in the Codebox frontend. |
 | `WEBAPP_BRAND_SUBTITLE` | Optional | `Fast OTP lookup & live codes` | Subtitle shown under the Codebox brand name. |
 | `WEBAPP_TELEGRAM_URL` | Optional | `OTP_GROUP_LINK` | URL for the floating Telegram button in Codebox. |
+| `LIVE_FEED_URL` | Optional | `https://api.numberpanel.tech/api/otp?count=200` | Public live OTP feed merged into Codebox. |
+| `LIVE_FEED_CACHE_SECONDS` | Optional | `4` | Cache lifetime for the live OTP feed. |
+| `LIVE_FEED_TIMEOUT` | Optional | `8` | Timeout in seconds for fetching the live OTP feed. |
 
 > [!TIP]
 > Set `OTP_GROUP`, `CHANNEL`, and `PANEL` to direct URLs if you prefer the short variable names. Use `OTP_GROUP_ID` for the numeric group chat ID that receives OTP alerts.
@@ -255,10 +258,10 @@ The bot now starts a lightweight HTTP server in the same process as `python bot.
 | :--- | :--- |
 | `GET /` or `GET /webapp` | Serves the dark mobile-first Codebox frontend. |
 | `GET /api/codes?number=...` | Normalizes the phone number and returns matching OTP records newest-first. |
-| `GET /api/feed?limit=30` | Returns `{today_count, items}` for the live codes feed. |
+| `GET /api/feed?limit=30` | Returns `{today_count, items}` merging local OTP logs with the live panel feed. |
 | `GET /health` | Basic health check. |
 
-The `/api/codes` endpoint is rate-limited and all responses include CORS and security headers. SMS text is rendered through `textContent` in the frontend to prevent XSS. Set `VERIFY_TG_INIT_DATA=true` to require valid Telegram `initData` on API requests.
+The `/api/codes` endpoint is rate-limited and all responses include CORS and security headers. Both `/api/feed` and `/api/codes` merge local `activity_logs.json` records with records from `LIVE_FEED_URL`, deduplicated by number + code and sorted newest-first. The live feed is cached briefly so the 5-second frontend refresh is efficient. SMS text is rendered through `textContent` in the frontend to prevent XSS. Set `VERIFY_TG_INIT_DATA=true` to require valid Telegram `initData` on API requests.
 
 ### Local run
 

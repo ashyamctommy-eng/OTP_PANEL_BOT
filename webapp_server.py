@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import html as html_lib
 import json
 import os
 import re
@@ -8,9 +9,20 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, parse_qsl, urlparse
+from urllib.request import Request, urlopen
 
 
 DEFAULT_WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
+PANEL_API_BASE = os.environ.get("PANEL_API_BASE", "https://api.numberpanel.tech").strip().rstrip("/") or "https://api.numberpanel.tech"
+LIVE_FEED_URL = os.environ.get("LIVE_FEED_URL", f"{PANEL_API_BASE}/api/otp?count=200").strip()
+try:
+    LIVE_FEED_CACHE_SECONDS = float(os.environ.get("LIVE_FEED_CACHE_SECONDS", "4"))
+except ValueError:
+    LIVE_FEED_CACHE_SECONDS = 4.0
+try:
+    LIVE_FEED_TIMEOUT = float(os.environ.get("LIVE_FEED_TIMEOUT", "8"))
+except ValueError:
+    LIVE_FEED_TIMEOUT = 8.0
 
 
 def normalize_phone(value):
@@ -101,6 +113,126 @@ def build_otp_records(logs, get_country_info_fn=None, detect_service_fn=None):
     return records
 
 
+def extract_otp_code(message):
+    text = html_lib.unescape(str(message or ""))
+    split_match = re.search(r"\b(\d{3})[- ](\d{3})\b", text)
+    if split_match:
+        return split_match.group(1) + split_match.group(2)
+    match = re.search(r"\b\d{4,8}\b", text)
+    return match.group(0) if match else ""
+
+
+def normalize_feed_timestamp(value):
+    text = str(value or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", text):
+        return text.replace(" ", "T", 1)
+    return text
+
+
+def clean_feed_country(value):
+    text = str(value or "").strip()
+    text = re.sub(r"^[^\w\s]+\s*", "", text).strip()
+    return text or "Unknown"
+
+
+def fetch_live_feed(url, timeout=8.0, get_country_info_fn=None):
+    try:
+        request = Request(url, headers={
+            "User-Agent": "PIPS-Codebox/1.0",
+            "Accept": "application/json",
+        })
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, list):
+        return []
+
+    records = []
+    for row in payload:
+        if isinstance(row, list) and len(row) >= 5:
+            raw_service, raw_number, raw_message, raw_timestamp, raw_country = row[:5]
+        elif isinstance(row, dict):
+            raw_service = row.get("service") or row.get("service_name") or ""
+            raw_number = row.get("number") or row.get("phone") or ""
+            raw_message = row.get("message") or row.get("sms") or row.get("text") or ""
+            raw_timestamp = row.get("timestamp") or row.get("time") or ""
+            raw_country = row.get("country") or row.get("country_name") or ""
+        else:
+            continue
+
+        number_digits = normalize_phone(raw_number)
+        if not number_digits:
+            continue
+        message = sanitize_text(html_lib.unescape(str(raw_message or "")))
+        code = extract_otp_code(message)
+        if not code:
+            continue
+        service = str(raw_service or "").strip().upper() or "SMS"
+        if service in ("SMS SERVICE", "UNKNOWN"):
+            service = "SMS"
+        country = ""
+        if get_country_info_fn:
+            try:
+                _flag, name = get_country_info_fn(number_digits)
+                if name and name != "Unknown":
+                    country = str(name).strip()
+            except Exception:
+                country = ""
+        if not country:
+            country = clean_feed_country(raw_country)
+        records.append({
+            "number": number_digits,
+            "masked_number": mask_phone(number_digits),
+            "service": service,
+            "country": country or "Unknown",
+            "code": code,
+            "message": message,
+            "timestamp": normalize_feed_timestamp(raw_timestamp),
+        })
+    records.sort(key=lambda item: item["timestamp"], reverse=True)
+    return records
+
+
+class LiveFeedCache:
+    def __init__(self, url, ttl_seconds=4.0, timeout=8.0, get_country_info_fn=None):
+        self.url = url
+        self.ttl_seconds = max(0.0, float(ttl_seconds))
+        self.timeout = float(timeout)
+        self.get_country_info_fn = get_country_info_fn
+        self._lock = threading.Lock()
+        self._records = []
+        self._last_fetch = 0.0
+
+    def get(self):
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_fetch < self.ttl_seconds:
+                return [dict(record) for record in self._records]
+        fresh = fetch_live_feed(self.url, timeout=self.timeout, get_country_info_fn=self.get_country_info_fn)
+        if fresh is not None:
+            with self._lock:
+                self._records = fresh
+                self._last_fetch = time.monotonic()
+                return [dict(record) for record in self._records]
+        with self._lock:
+            return [dict(record) for record in self._records]
+
+
+def merge_otp_records(local_records, live_records):
+    merged = []
+    seen = set()
+    for record in list(local_records or []) + list(live_records or []):
+        key = (record.get("number", ""), record.get("code", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(record)
+    merged.sort(key=lambda item: str(item.get("timestamp", "")), reverse=True)
+    return merged
+
+
 def verify_telegram_init_data(init_data, bot_token):
     if not init_data or not bot_token:
         return False
@@ -169,6 +301,20 @@ def make_handler(config):
     brand_subtitle = str(config.get("brand_subtitle") or "Fast OTP lookup & live codes")
     telegram_url = str(config.get("telegram_url") or "https://t.me/Poriot_ke")
     rate_limiter = RateLimiter(limit=int(config.get("codes_rate_limit", 30)), window=60)
+    live_feed_cache = LiveFeedCache(
+        config.get("live_feed_url") or LIVE_FEED_URL,
+        ttl_seconds=config.get("live_feed_cache_seconds", LIVE_FEED_CACHE_SECONDS),
+        timeout=config.get("live_feed_timeout", LIVE_FEED_TIMEOUT),
+        get_country_info_fn=get_country_info_fn,
+    )
+
+    def get_merged_records():
+        local_records = build_otp_records(
+            load_activity_logs(activity_logs_file),
+            get_country_info_fn=get_country_info_fn,
+            detect_service_fn=detect_service_fn,
+        )
+        return merge_otp_records(local_records, live_feed_cache.get())
 
     class CodeboxHandler(BaseHTTPRequestHandler):
         server_version = "PIPSCodebox/1.0"
@@ -286,11 +432,7 @@ def make_handler(config):
                 except ValueError:
                     limit = 30
                 limit = max(1, min(limit, 100))
-                records = build_otp_records(
-                    load_activity_logs(activity_logs_file),
-                    get_country_info_fn=get_country_info_fn,
-                    detect_service_fn=detect_service_fn,
-                )
+                records = get_merged_records()
                 today = now_fn().date()
                 today_count = sum(1 for record in records if _record_date(record["timestamp"]) == today)
                 items = _json_safe_records(records[:limit])
@@ -306,11 +448,7 @@ def make_handler(config):
                 if not number:
                     self._send_json(200, [])
                     return
-                records = build_otp_records(
-                    load_activity_logs(activity_logs_file),
-                    get_country_info_fn=get_country_info_fn,
-                    detect_service_fn=detect_service_fn,
-                )
+                records = get_merged_records()
                 matches = [record for record in records if record["number"] == number]
                 self._send_json(200, _json_safe_records(matches))
                 return
@@ -344,6 +482,9 @@ def start_webapp_server(
     telegram_url="https://t.me/Poriot_ke",
     webapp_dir=None,
     host="0.0.0.0",
+    live_feed_url=None,
+    live_feed_cache_seconds=None,
+    live_feed_timeout=None,
 ):
     config = {
         "activity_logs_file": activity_logs_file,
@@ -356,6 +497,9 @@ def start_webapp_server(
         "brand_subtitle": brand_subtitle,
         "telegram_url": telegram_url,
         "webapp_dir": webapp_dir or DEFAULT_WEBAPP_DIR,
+        "live_feed_url": live_feed_url or LIVE_FEED_URL,
+        "live_feed_cache_seconds": LIVE_FEED_CACHE_SECONDS if live_feed_cache_seconds is None else live_feed_cache_seconds,
+        "live_feed_timeout": LIVE_FEED_TIMEOUT if live_feed_timeout is None else live_feed_timeout,
     }
     handler = make_handler(config)
     server = ThreadingHTTPServer((host, int(port)), handler)
