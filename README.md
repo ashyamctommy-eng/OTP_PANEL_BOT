@@ -146,13 +146,13 @@ The bot now uses the current Number Panel API:
 - `POST /api/request_number` — requests a number with `{"service": "...", "country": "..."}`.
 - `GET /api/my_otps` and `GET /api/my_numbers` — monitor active numbers and OTP history.
 - `GET /api/latest_otp?number=...` — checks the latest OTP for one number.
-- `GET /api/otp?count=200` — public live OTP feed used as a fallback when `request_number` has no inventory.
+- `GET /api/otp?count=200` — public live OTP feed used as the active number inventory for GET NUMBER and as a fallback when `request_number` has no inventory.
 
 The legacy `/api/getnumber` and `/api/success_otp` endpoints are not used. The feed fallback follows the same number-feed/OTP-monitor pattern used by the attached `loveportal.py` source: it picks a live number from the public feed, returns the number and latest OTP, then keeps polling the feed for new OTPs.
 
 ### Add a local fallback service
 
-Local entries are used when the live API returns no services or countries, and they also power range deep links.
+Local entries are used as fallback/deep-link helpers and admin reference. They do not create dead-end countries in GET NUMBER unless those numbers are active in the live `/api/otp` feed.
 
 1. Open **⚙️ ADMIN PANEL ⚙️** from the main reply keyboard.
 2. Tap **🛠️ MANAGE SERVICES**.
@@ -162,10 +162,11 @@ Local entries are used when the live API returns no services or countries, and t
 
 ### Add more number services
 
-You can add services in two ways:
+The GET NUMBER menu is driven by **active live-feed inventory**: only services and countries with active numbers in `GET https://api.numberpanel.tech/api/otp?count=200` are shown, ordered by active number count.
 
-1. **Live panel API:** If `/api/services` and `/api/countries?service=...` return inventory, the bot uses those services and countries automatically. No local file edit is needed.
-2. **Local fallback / feed source:** Open **⚙️ ADMIN PANEL ⚙️ → 🛠️ MANAGE SERVICES → ➕ ADD SERVICE**, then open the service and add ranges with **➕ ADD RANGE**. Each range is grouped under its detected country and adds that country to the GET NUMBER list. You can also edit `custom_services.json` directly:
+- To make a service/country appear in GET NUMBER, it needs active numbers in the live feed.
+- Local ranges in `custom_services.json` remain useful as fallback/deep-link helpers and can be managed from **⚙️ ADMIN PANEL ⚙️ → 🛠️ MANAGE SERVICES → ➕ ADD SERVICE / ➕ ADD RANGE**.
+- You can also edit `custom_services.json` directly:
 
 ```json
 [
@@ -204,7 +205,7 @@ The admin panel accepts one range per submission. The live API allocates by serv
 
 ### How users get numbers
 
-Users tap **📞 GET NUMBER** and choose a **Service** from the list built from `custom_services.json`, the live API, and the live `/api/otp` feed. Next, the bot shows only the countries available for that service. Selecting a country assigns up to three numbers for that exact service and country and shows:
+Users tap **📞 GET NUMBER** and see only services with active numbers in the live `/api/otp` feed, ordered by active number count. Next, the bot shows only countries that currently have active numbers for that service, also ordered by activity with counts. Selecting a country assigns up to three numbers from the live feed matching that exact service and country, then shows:
 
 - **📋 +number** buttons that copy the number to the clipboard.
 - **🔄 Code (xxxx)** buttons that refresh the latest OTP for that number.

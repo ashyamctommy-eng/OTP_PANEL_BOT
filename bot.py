@@ -8,6 +8,7 @@ import httpx
 import pyotp
 import random
 import string
+import time
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 import webapp_server
@@ -393,6 +394,7 @@ client_async = httpx.AsyncClient(
 
 active_numbers = {}
 last_selection = {}
+_LIVE_INVENTORY_CACHE = {"timestamp": 0.0, "entries": []}
 try:
     CHECK_INTERVAL = float(os.environ.get("MONITOR_INTERVAL", "2.0"))
 except ValueError:
@@ -1321,65 +1323,67 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 # ==================== GET NUMBER — SERVICE SELECTION ====================
 
+def build_live_inventory(entries):
+    services = {}
+    for entry in entries or []:
+        service_name = str(entry.get("service") or "").strip().upper()
+        if not service_name:
+            continue
+        country_name = str(entry.get("country_name") or "").strip()
+        country_key = clean_country_display(country_name)
+        if not country_key or country_key == "unknown":
+            continue
+        number = normalize_number(entry.get("number") or "")
+        if not number:
+            continue
+        flag = str(entry.get("country_flag") or "🌍")
+        svc = services.setdefault(service_name, {
+            "sid": service_name,
+            "name": service_name,
+            "api_value": service_name.lower(),
+            "source": "feed",
+            "numbers": set(),
+            "countries": {},
+        })
+        svc["numbers"].add(number)
+        country = svc["countries"].setdefault(country_key, {
+            "name": country_name,
+            "flag": flag,
+            "services": [service_name],
+            "numbers": set(),
+        })
+        country["numbers"].add(number)
+        if flag and country.get("flag") in ("", "🌍"):
+            country["flag"] = flag
+
+    inventory = []
+    for svc in services.values():
+        countries = []
+        for country in svc["countries"].values():
+            country["count"] = len(country.pop("numbers", set()))
+            countries.append(country)
+        countries.sort(key=lambda item: (-int(item.get("count") or 0), str(item.get("name", "")).lower()))
+        svc["count"] = len(svc.pop("numbers", set()))
+        svc["countries"] = countries
+        inventory.append(svc)
+    inventory.sort(key=lambda item: (-int(item.get("count") or 0), str(item.get("sid", ""))))
+    return inventory
+
+async def get_live_inventory_entries(force=False):
+    now = time.monotonic()
+    cached = _LIVE_INVENTORY_CACHE.get("entries") or []
+    if not force and cached and (now - float(_LIVE_INVENTORY_CACHE.get("timestamp", 0.0))) < 3.0:
+        return list(cached)
+    entries = await fetch_live_feed_entries(count=200)
+    if entries is not None:
+        _LIVE_INVENTORY_CACHE["entries"] = entries
+        _LIVE_INVENTORY_CACHE["timestamp"] = time.monotonic()
+        return list(entries)
+    return list(_LIVE_INVENTORY_CACHE.get("entries") or [])
+
 async def get_services_for_user():
-    options = {}
-
-    def add_service(sid, name=None, api_value=None, count=None, source="local", raw=None):
-        sid = str(sid or "").strip()
-        if not sid:
-            return
-        key = sid.upper()
-        if key not in options:
-            options[key] = {
-                "sid": key,
-                "name": str(name or key),
-                "api_value": str(api_value or key).strip().lower(),
-                "count": count,
-                "source": source,
-                "raw": raw,
-            }
-        else:
-            if count is not None:
-                old_count = options[key].get("count")
-                options[key]["count"] = count if old_count is None else max(old_count, count)
-            if source == "panel":
-                options[key]["source"] = "panel"
-            if raw and not options[key].get("raw"):
-                options[key]["raw"] = raw
-
-    for svc in load_custom_services():
-        sid = str(svc.get("sid") or "").strip()
-        if not sid:
-            continue
-        add_service(sid, sid, sid.lower(), len(svc.get("ranges", [])), "local", svc)
-
-    live_services = await fetch_panel_services() or []
-    for svc in live_services:
-        add_service(
-            svc.get("sid") or svc.get("name"),
-            svc.get("name") or svc.get("sid"),
-            svc.get("api_value"),
-            svc.get("count"),
-            "panel",
-            None,
-        )
-
-    feed_entries = await fetch_live_feed_entries(count=200) or []
-    feed_countries = {}
-    for entry in feed_entries:
-        svc_name = str(entry.get("service") or "").strip()
-        if not svc_name:
-            continue
-        key = svc_name.upper()
-        feed_countries.setdefault(key, set()).add(clean_country_display(entry.get("country_name", "")))
-    for key in sorted(feed_countries):
-        if key in options:
-            if options[key].get("count") is None:
-                options[key]["count"] = len(feed_countries[key])
-        else:
-            add_service(key, key, key.lower(), len(feed_countries[key]), "feed", None)
-
-    return list(options.values())
+    entries = await get_live_inventory_entries()
+    return build_live_inventory(entries)
 
 def _local_countries_for_service(service):
     service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
@@ -1416,59 +1420,15 @@ async def get_countries_for_user(service):
 
 async def get_countries_for_service(service):
     service_sid = str(service.get("sid") or service.get("name") or "").strip().upper()
-    service_value = str(service.get("api_value") or service_sid).strip().lower()
-    options = {}
-
-    for svc in load_custom_services():
-        if str(svc.get("sid") or "").strip().upper() != service_sid:
-            continue
-        grouped = get_grouped_countries_for_service(svc)
-        for cname, info in grouped.items():
-            name = str(cname or "").strip()
-            key = clean_country_display(name)
-            if not key or key == "unknown":
-                continue
-            opt = options.setdefault(key, {
-                "name": name,
-                "flag": info.get("flag") or "🌍",
-                "services": [service_sid],
-                "ranges": [],
-            })
-            opt["ranges"].extend(info.get("ranges", []))
-
-    if service.get("source") == "panel":
-        live_countries = await fetch_panel_countries(service_value) or []
-        for country in live_countries:
-            name = str(country.get("name") or country.get("country") or "").strip()
-            key = clean_country_display(name)
-            if not key or key == "unknown":
-                continue
-            opt = options.setdefault(key, {
-                "name": name,
-                "flag": country.get("flag") or "🌍",
-                "services": [service_sid],
-                "ranges": [],
-            })
-            if country.get("flag") and opt.get("flag") in ("", "🌍"):
-                opt["flag"] = country.get("flag")
-
-    feed_entries = await fetch_live_feed_entries(count=200) or []
-    for entry in feed_entries:
-        if not _service_matches(entry.get("service", ""), service_sid):
-            continue
-        name = str(entry.get("country_name") or "").strip()
-        key = clean_country_display(name)
-        if not key or key == "unknown":
-            continue
-        flag = entry.get("country_flag") or "🌍"
-        opt = options.get(key)
-        if not opt:
-            opt = {"name": name, "flag": flag, "services": [service_sid], "ranges": []}
-            options[key] = opt
-        elif flag and opt.get("flag") in ("", "🌍"):
-            opt["flag"] = flag
-
-    return sorted(options.values(), key=lambda item: str(item.get("name", "")).lower())
+    country_cache = service.get("countries")
+    if isinstance(country_cache, list) and country_cache:
+        return country_cache
+    entries = await get_live_inventory_entries()
+    inventory = build_live_inventory(entries)
+    for svc in inventory:
+        if str(svc.get("sid") or "").strip().upper() == service_sid:
+            return svc.get("countries", [])
+    return []
 
 def _build_services_keyboard(services):
     temp_btns = []
@@ -1538,7 +1498,9 @@ def _build_country_options_keyboard(countries):
     for i, country in enumerate(countries[:24]):
         flag = country.get("flag") or "🌍"
         name = country.get("name") or country.get("country") or f"Country {i+1}"
-        btns.append(ui_ibtn(f"{flag} {name}", callback_data=f"ctry_{i}", style="primary"))
+        count = country.get("count")
+        label = f"{flag} {name} ({count})" if count is not None else f"{flag} {name}"
+        btns.append(ui_ibtn(label, callback_data=f"ctry_{i}", style="primary"))
     rows = [btns[j:j+2] for j in range(0, len(btns), 2)]
     return InlineKeyboardMarkup(rows)
 
@@ -2081,7 +2043,7 @@ async def fetch_live_feed_entries(count=200):
     return entries
 
 async def fetch_live_feed_number(service, country, exclude=None):
-    entries = await fetch_live_feed_entries(count=200)
+    entries = await get_live_inventory_entries()
     if not entries:
         return None
     exclude_set = set(active_numbers.keys())
@@ -3938,16 +3900,16 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await query.answer("Country not found. Please try again.", show_alert=True)
             return
+        selected_service = context.user_data.get("la_service")
         countries = context.user_data.get("country_options", [])
-        if not countries:
-            countries = await get_country_options()
+        if not countries and selected_service:
+            countries = await get_countries_for_service(selected_service)
             context.user_data["country_options"] = countries
         if idx < 0 or idx >= len(countries):
             await query.answer("Country not found. Please try again.", show_alert=True)
             return
 
         country = countries[idx]
-        selected_service = context.user_data.get("la_service")
         flag = str(country.get("flag") or "🌍")
         name = str(country.get("name") or "Unknown")
         service_label = str((selected_service or {}).get("sid") or (selected_service or {}).get("name") or "").upper()
@@ -4035,9 +3997,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             countries = await get_countries_for_service(service)
             context.user_data["la_service"] = service
         else:
-            countries = await get_country_options()
+            countries = []
         if not countries:
-            await query.message.edit_text(f"{pe('💔')} <b>No countries are available right now.</b>", parse_mode="HTML")
+            await query.message.edit_text(f"{pe('💔')} <b>No active countries are available right now.</b>", parse_mode="HTML")
             return
         context.user_data["country_options"] = countries
         service_label = str((service or {}).get("sid") or (service or {}).get("name") or "").upper()
